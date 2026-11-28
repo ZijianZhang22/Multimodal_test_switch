@@ -4,6 +4,12 @@ sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
 from steering import unit,anchor_residuals,shuffled_target_residuals,steering_shift,apply_steering
 
 class TestSteering(unittest.TestCase):
+    def test_steering_runner_imports_multilingual_mapping_not_visual_anchor_run(self):
+        from evaluate_steering import load_sources
+        got=pathlib.Path(load_sources.__code__.co_filename).resolve()
+        expected=pathlib.Path(__file__).resolve().parents[1]/'run.py'
+        self.assertEqual(got,expected)
+
     def test_global_residual(self):
         a=np.eye(3);y=unit(a+np.array([[0,.3,0],[0,.3,0],[0,.3,0]]))
         r=anchor_residuals(a,y)
