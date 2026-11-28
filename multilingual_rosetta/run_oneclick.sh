@@ -39,10 +39,22 @@ if (( ${#NEW_LANGS[@]} > 0 ));then
     --languages "${NEW_LANGS[@]}" --device "${DEVICE:-cuda}" \
     --batch-size "${ENCODE_BATCH:-24}"
 fi
-"$PY" -u "$HERE/run.py" --work "$WORK" --language-dir "$LANG_WORK" --out "$OUT" \
-  --languages "${LANGS[@]}" --budgets "${BUDGET_LIST[@]}" \
-  --seeds "${SEED_LIST[@]}" --methods "${METHODS_LIST[@]}" \
-  --dim "$DIM" --clusters "${CLUSTERS:-20}" --restarts "${RESTARTS:-5}" \
-  --batch "${BATCH:-256}" --iterations "${ITERATIONS:-20}" \
-  --workers "${WORKERS:-1}" --bootstrap "${BOOTSTRAP:-1000}" \
-  --original-map-dir "${ORIGINAL_MAP_DIR:-$WORK/results_clip_shared_d128_source_pool_bank_budget_50}"
+if [[ "${RUN_ALIGNMENT:-1}" == "1" ]]; then
+  "$PY" -u "$HERE/run.py" --work "$WORK" --language-dir "$LANG_WORK" --out "$OUT" \
+    --languages "${LANGS[@]}" --budgets "${BUDGET_LIST[@]}" \
+    --seeds "${SEED_LIST[@]}" --methods "${METHODS_LIST[@]}" \
+    --dim "$DIM" --clusters "${CLUSTERS:-20}" --restarts "${RESTARTS:-5}" \
+    --batch "${BATCH:-256}" --iterations "${ITERATIONS:-20}" \
+    --workers "${WORKERS:-1}" --bootstrap "${BOOTSTRAP:-1000}" \
+    --original-map-dir "${ORIGINAL_MAP_DIR:-$WORK/results_clip_shared_d128_source_pool_bank_budget_50}"
+fi
+if [[ "${RUN_STEERING:-1}" == "1" ]]; then
+  read -r -a ALPHAS_LIST <<< "${STEERING_ALPHAS:-0.15 0.30}"
+  read -r -a STYLES_LIST <<< "${STEERING_STYLES:-global local local_shuffled}"
+  "$PY" -u "$HERE/evaluate_steering.py" --work "$WORK" --language-dir "$LANG_WORK" --out "$OUT" \
+    --languages "${LANGS[@]}" --budgets "${BUDGET_LIST[@]}" \
+    --seeds "${SEED_LIST[@]}" --methods "${METHODS_LIST[@]}" \
+    --dim "$DIM" --alphas "${ALPHAS_LIST[@]}" --styles "${STYLES_LIST[@]}" \
+    --cap "${STEERING_CAP:-0.20}" --temperature "${STEERING_TEMP:-0.10}" \
+    --top-k "${STEERING_TOPK:-5}" --bootstrap "${BOOTSTRAP:-1000}"
+fi
