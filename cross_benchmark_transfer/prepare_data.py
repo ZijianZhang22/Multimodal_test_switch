@@ -5,7 +5,7 @@ Never trains on these benchmarks. Only Tune labels fit dynamic-steering gates.
 Machine translation is unreviewed; do not claim human-quality Chinese labels.
 """
 from __future__ import annotations
-import argparse,csv,hashlib,json,sys,urllib.request,urllib.parse,time
+import argparse,csv,hashlib,json,os,sys,urllib.request,urllib.parse,time
 from pathlib import Path
 from PIL import Image
 from dataset_core import (correct_letter,selected_unique_images,make_prompt,atomic_jsonl,
@@ -20,7 +20,7 @@ def records_from_dataset(ds,name):
     """Use only text columns to avoid decoding all 12.6k GQA images in memory."""
     cols={'cvbench':['idx','question','choices','answer','task','source','source_filename','filename'],
           'vsr':['image','image_link','caption','label','relation'],
-          'gqa':['question_id','question','answer']}[name]
+          'gqa':['question_id','question','answer','image_id','image']}[name]
     meta=ds.select_columns([x for x in cols if x in ds.column_names])
     records=[]
     for j,r in enumerate(meta):
@@ -41,7 +41,21 @@ def records_from_dataset(ds,name):
                                 image_link=str(r['image_link'])))
         else:
             if not str(r.get('answer','')).strip():continue
-            records.append(dict(id='gqa_'+str(j),image_id=str(r['question_id']),source_index=j,
+            # GQA has many different QUESTION IDs for the SAME 398 source images.
+            # Never group by question_id: that would leak images across Tune/Test.
+            source_image_id=r.get('image_id')
+            if source_image_id is None or str(source_image_id).strip()=='':
+                raw=r.get('image')
+                if not isinstance(raw,dict):
+                    raise ValueError('GQA requires image_id or a raw image bytes/path column')
+                original=raw.get('bytes')
+                if original is None:
+                    image_path=raw.get('path')
+                    if not image_path:
+                        raise ValueError('GQA image lacks both bytes and path')
+                    original=Path(image_path).read_bytes()
+                source_image_id='sha256:'+hashlib.sha256(original).hexdigest()
+            records.append(dict(id='gqa_'+str(j),image_id=str(source_image_id),source_index=j,
                                 question_en=str(r['question']),answer=str(r['answer']).strip(),
                                 answer_type='short',choices_en=[],category='open_answer',source='GQA testdev_balanced'))
     return records
@@ -61,23 +75,50 @@ def save_image(ds,row,name,image_dir):
     if name=='vsr':
         old=row['image_link']
         parsed=urllib.parse.urlparse(old)
-        if parsed.hostname!='images.cocodataset.org' or parsed.scheme not in ('http','https'):
-            raise ValueError('Unexpected VSR image host '+old)
-        url=parsed._replace(scheme='https').geturl()
-        # Download original COCO asset (avoid downloading entire train2017 zip).
-        last=None
-        for attempt in range(3):
-            try:
-                req=urllib.request.Request(url,headers={'User-Agent':'Rosetta-CrossBenchmark/1.0'})
-                with urllib.request.urlopen(req,timeout=40) as resp:
-                    content=resp.read(12*1024*1024+1)
-                if len(content)>12*1024*1024:raise ValueError('Unexpectedly large COCO JPEG')
-                from io import BytesIO
-                with Image.open(BytesIO(content)) as im:im.convert('RGB').save(dest)
-                break
-            except (OSError,ValueError) as exc:
-                last=exc;time.sleep(2*(attempt+1))
-        else:raise RuntimeError('VSR COCO image download failed: '+url) from last
+        # Only allow the known COCO bucket, fixed split, numeric JPG filename.
+        import re
+        match=re.fullmatch(r'/(train2017|val2017)/(\d{12}\.jpg)',parsed.path)
+        if parsed.hostname!='images.cocodataset.org' or parsed.scheme not in ('http','https') or not match:
+            raise ValueError('Unexpected VSR COCO image URL '+old)
+        split,filename=match.groups()
+        # Optional official COCO cache. Never silently substitute a different
+        # image: the actual filename and split must match the VSR link.
+        local_root=os.environ.get('COCO_IMAGE_ROOT','').strip()
+        local=Path(local_root)/split/filename if local_root else None
+        if local is not None and local.is_file() and _valid_image(local):
+            with Image.open(local) as im:im.convert('RGB').save(dest)
+        else:
+            # COCO's official download page documents the public GCS bucket
+            # gs://images.cocodataset.org. Its HTTPS endpoint avoids the
+            # images.cocodataset.org certificate-name mismatch on some pods.
+            rel=f'{split}/{filename}'
+            urls=[f'https://storage.googleapis.com/images.cocodataset.org/{rel}',
+                  f'https://images.cocodataset.org/{rel}']
+            last_errors=[]
+            from io import BytesIO
+            for url in urls:
+                for attempt in range(2):
+                    try:
+                        req=urllib.request.Request(url,headers={'User-Agent':'Rosetta-CrossBenchmark/1.0'})
+                        with urllib.request.urlopen(req,timeout=40) as resp:
+                            content=resp.read(12*1024*1024+1)
+                        if len(content)>12*1024*1024:
+                            raise ValueError('Unexpectedly large COCO JPEG')
+                        with Image.open(BytesIO(content)) as im:
+                            im.verify()
+                        with Image.open(BytesIO(content)) as im:
+                            im.convert('RGB').save(dest)
+                        break
+                    except (OSError,ValueError) as exc:
+                        last_errors.append(f'{url}: {type(exc).__name__}: {exc}')
+                        if attempt==0:time.sleep(1)
+                if dest.exists() and _valid_image(dest):break
+            else:
+                hint=('Set COCO_IMAGE_ROOT=/path/to/coco where '
+                      'train2017/ and val2017/ contain original COCO JPGs; '
+                      'or retry when the official GCS mirror is reachable.')
+                raise RuntimeError('VSR COCO image download failed for '+rel+'\n'
+                                   +'\n'.join(last_errors)+'\n'+hint)
     else:
         img=ds[int(row['source_index'])]['image']
         if isinstance(img,dict):
@@ -186,6 +227,11 @@ def prepare(args):
         ds_name,split=SOURCES[args.benchmark]
         print('Loading dataset',ds_name,split,flush=True)
         ds=load_dataset(ds_name,split=split)
+        if args.benchmark=='gqa' and 'image_id' not in ds.column_names:
+            # Hash original JPEG bytes, not question_id. Do not decode 12.6k
+            # repeated PIL images just to derive 398 unique image IDs.
+            from datasets import Image as HFImage
+            ds=ds.cast_column('image',HFImage(decode=False))
         source_records=records_from_dataset(ds,args.benchmark)
     selection=selected_unique_images(source_records,args.tune,args.test,args.seed)
     all_records=selection['tune']+selection['test']
