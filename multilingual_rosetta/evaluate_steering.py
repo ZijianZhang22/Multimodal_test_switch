@@ -16,10 +16,13 @@ import numpy as np
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
+# Resolve the local package explicitly: visual_anchor also contains run.py.
+# A bare "from run import ..." imported the WRONG module on RunPod.
+sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/'visual_anchor'))
 from core import PCA, fit_space_pcas
 from geometry import audit_ids, pair_hits, compare_hits, pair_indices, unit
-from run import load_sources, sha, save_csv
+from multilingual_rosetta.run import load_sources, sha, save_csv
 from steering import STYLES, anchor_residuals, shuffled_target_residuals, apply_steering
 
 DIRECTIONS = (('L-E','test','english'),('E-L','english','test'),
