@@ -1,6 +1,6 @@
 # Multilingual Rosetta Geometry — Chinese / English / German / French / Images
 
-**Purpose:** Return to representation alignment, **not** PaliGemma2, Steering, caption-augmented VQA or any generative evaluation. Reuse the already fitted Flickr8K-CN and CLIP-native encoder features in `visual_anchor/real_work_clip_native/`. Independently encode Chinese and German/French captions and learn mappings into **one shared English CLIP text / image geometry** using the *existing pinned* `visual_anchor/rosetta3.py` implementation (which subclasses the original Wasserstein Procrustes code).
+**Purpose:** Representation alignment and **optional embedding-space steering**, not PaliGemma2 activation steering, caption-augmented VQA, or any generative evaluation. Reuse the already fitted Flickr8K-CN and CLIP-native encoder features in `visual_anchor/real_work_clip_native/`. Independently encode Chinese and German/French captions and learn mappings into **one shared English CLIP text / image geometry** using the *existing pinned* `visual_anchor/rosetta3.py` implementation (which subclasses the original Wasserstein Procrustes code).
 
 The **question** is: Does a third, disjoint **visual target pool** improve Chinese/German/French → English/image retrieval more than the same content conveyed as an English-caption pool, especially with few supervised bilingual anchors? Can we compose independent source→English maps to get Chinese↔German retrieval **without** training Chinese↔German pairs?
 
@@ -90,6 +90,31 @@ The shell script reuses the original `visual_anchor/.venv-real`, `features.npz`,
 `OUT/paired_differences.csv`: image-ID paired **bootstrap differences**, with repairs/harm and CI for Joint–Text-only, Joint–Pairs-only, Joint–Caption, Joint–Noise and zero-pair visual–text comparisons when available.
 
 `OUT/protocol.json`: immutable original CLIP feature SHA, language feature SHA, model IDs and experimental settings, plus each learned map in `{language}_{method}_b{budget}_seed{seed}.npz`.
+
+
+## Post-OT embedding steering (anchor-only, no VLM)
+
+Optional `evaluate_steering.py` uses the original frozen fitted matrices and **only the same disclosed 10/50/200 bilingual training anchors**. For each anchor in the mapped English CLIP space, the residual is `r_i = E_anchor_i - mapped_source_anchor_i`. A bounded correction is added **after** Rosetta3; neither encoders nor OT matrices are refitted.
+
+- `global`: average all anchor residuals, a single translation-like correction vector.
+- `local`: cosine-nearest mapped source anchor neighbors, weighted residual average (top-k, temperature).
+- `local_shuffled`: randomly permute the target anchors when constructing the local residuals; broken-correspondence control. This is not an independent unimodal control.
+
+For unit source embeddings, the correction is tangent-projected, scaled by alpha and capped in norm, then re-normalized. This is **embedding post-processing**, not decoder hidden-state steering. All given alphas are reported; no best-alpha selection on the held-out retrieval set. Per-arm baseline R@K is independently recomputed and verified exactly against the original `retrieval.csv`. `rosetta_zero` methods are skipped because they have **no permitted labeled anchors** for residual estimation.
+
+**For the user's just-completed ZH/DE 50-pair smoke** (no maps or translations are refitted):
+
+```bash
+cd /workspace/Multimodal_test_switch
+git pull origin experiment/vlm-unsupervised-a-b
+RUN_ALIGNMENT=0 LANGUAGES='zh de' BUDGETS=50 SEEDS=0 \
+  OUT=/workspace/rosetta_multilingual_smoke \
+  bash multilingual_rosetta/run_oneclick.sh
+```
+
+Output additions: `steering_protocol.json`, `steering_retrieval.csv`, `steering_paired_differences.csv`, `steering_cross_language.csv`. **Do not choose an alpha based on smoke test results and then present the same test as independent evidence**; a fresh independent corpus is recommended for model selection.
+
+For alignment-only runs set `RUN_STEERING=0`; to add steering later set `RUN_ALIGNMENT=0`. Default is to perform both when new maps are fitted. Environment variables: `STEERING_ALPHAS='0.15 0.30'`, `STEERING_STYLES='global local local_shuffled'`, `STEERING_CAP=0.20`, `STEERING_TEMP=0.10`, `STEERING_TOPK=5`.
 
 ## Interpretations and limitations
 
