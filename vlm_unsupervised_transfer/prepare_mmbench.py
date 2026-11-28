@@ -17,6 +17,7 @@ import random
 import re
 import sys
 import urllib.request
+import urllib.error
 from collections import Counter, defaultdict
 from pathlib import Path
 from PIL import Image
@@ -25,6 +26,18 @@ from prepare_data import digest, read_jsonl, write_jsonl
 URLS = {
     'en': 'https://opencompass.openxlab.space/utils/benchmarks/MMBench/MMBench_DEV_EN.tsv',
     'zh': 'https://opencompass.openxlab.space/utils/benchmarks/MMBench/MMBench_DEV_CN.tsv',
+}
+# HTTPS mirrors are ONLY accepted after matching the official MMBench v1.0 MD5.
+# Do not use AIDC-AI/Parrot MTL_MMBench_dev_* here: those have different MD5s.
+MIRRORS = {
+    'en': (
+        'https://huggingface.co/datasets/mm-eval/VLMEvalKit/resolve/main/MMBench_dev_en.tsv',
+        'https://huggingface.co/ambivalent02/openencompass_tsv/resolve/main/MMBench_DEV_EN.tsv',
+    ),
+    'zh': (
+        'https://huggingface.co/datasets/mm-eval/VLMEvalKit/resolve/main/MMBench_dev_cn.tsv',
+        'https://huggingface.co/ambivalent02/openencompass_tsv/resolve/main/MMBench_DEV_CN.tsv',
+    ),
 }
 # MMBench v1.0 DEV VLMEvalKit TSV checksums from VLMEvalKit ImageMCQDataset.
 EXPECTED_MD5 = {'en': 'b6caf1133a01c6bb705cf753bb527ed8',
@@ -39,21 +52,49 @@ def md5(path):
     return h.hexdigest()
 
 
-def download_tsv(url, path):
+def download_tsv(url, path, expected_md5, mirrors=()):
+    """Download exact MMBench v1.0 TSV via verified HTTPS or an exact-byte mirror.
+
+    A similarly named dataset can have a different question set or circular
+    format. Never accept a fallback unless its bytes match the official MD5.
+    """
     path = Path(path)
-    if path.exists(): return
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        existing = md5(path)
+        if existing != expected_md5:
+            raise ValueError(
+                f'Existing {path} has MD5 {existing}, expected {expected_md5}; '
+                'do not mix MMBench versions')
+        return
+
     tmp = path.with_suffix(path.suffix + '.partial')
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}), timeout=120) as response, tmp.open('wb') as out:
-            while True:
-                chunk = response.read(1 << 20)
-                if not chunk: break
-                out.write(chunk)
-        if tmp.stat().st_size < 1024: raise ValueError('Downloaded suspiciously small TSV')
-        tmp.replace(path)
-    finally:
-        if tmp.exists(): tmp.unlink()
+    attempts = []
+    for source_url in (*mirrors, url):
+        print('Downloading official-MD5-matched MMBench from:', source_url, flush=True)
+        try:
+            req = urllib.request.Request(source_url, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=120) as response, tmp.open('wb') as out:
+                while chunk := response.read(1 << 20):
+                    out.write(chunk)
+            if tmp.stat().st_size < 1024:
+                raise ValueError('Downloaded suspiciously small TSV')
+            got = md5(tmp)
+            if got != expected_md5:
+                raise ValueError(f'Checksum mismatch {got} != {expected_md5}: '
+                                 'this mirror may contain a DIFFERENT MMBench version')
+            tmp.replace(path)
+            print('MMBench TSV MD5 verified:', path, flush=True)
+            return
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            attempts.append(f'{source_url} => {type(exc).__name__}: {exc}')
+            print('Source failed verification/access; trying next mirror:', exc, flush=True)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    raise RuntimeError('Failed to obtain byte-identical official MMBench v1.0 TSV.\n'
+                       + '\n'.join(attempts)
+                       + '\nYou may supply verified local --en-tsv and --cn-tsv files instead.')
 
 
 def load_tsv(path):
@@ -233,8 +274,8 @@ def main():
     raw=a.out/'raw';raw.mkdir(parents=True,exist_ok=True)
     en_tsv=a.en_tsv or raw/'MMBench_DEV_EN.tsv'
     cn_tsv=a.cn_tsv or raw/'MMBench_DEV_CN.tsv'
-    if not a.en_tsv:download_tsv(URLS['en'],en_tsv)
-    if not a.cn_tsv:download_tsv(URLS['zh'],cn_tsv)
+    if not a.en_tsv:download_tsv(URLS['en'], en_tsv, EXPECTED_MD5['en'], MIRRORS['en'])
+    if not a.cn_tsv:download_tsv(URLS['zh'], cn_tsv, EXPECTED_MD5['zh'], MIRRORS['zh'])
     prepare(a.out,en_tsv,cn_tsv,a.tune_size,a.seed,not a.allow_unpinned)
 
 if __name__=='__main__': main()
