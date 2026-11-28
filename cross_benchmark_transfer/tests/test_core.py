@@ -33,11 +33,22 @@ class TestDatasets(unittest.TestCase):
         self.assertEqual(x['answer_type'],'binary')
         self.assertEqual(x['category'],'above')
     def test_gqa_is_not_converted_to_multiple_choice(self):
-        d=FakeDataset([{'question_id':'image001','question':'What color is the coat?','answer':'red'},
-                       {'question_id':'image001','question':'Where is it?','answer':'left'}])
+        d=FakeDataset([{'question_id':'question001','question':'What color is the coat?','answer':'red','image':{'bytes':b'same-image'}},
+                       {'question_id':'question002','question':'Where is it?','answer':'left','image':{'bytes':b'same-image'}}])
         r=records_from_dataset(d,'gqa')
         self.assertTrue(all(x['answer_type']=='short' for x in r))
         self.assertEqual(len({x['image_id'] for x in r}),1)
+        self.assertNotEqual(r[0]['id'],r[1]['id'])
+    def test_gqa_rejects_missing_image_identity(self):
+        d=FakeDataset([{'question_id':'q1','question':'What?','answer':'yes'}])
+        with self.assertRaises(ValueError):records_from_dataset(d,'gqa')
+    def test_vsr_coco_url_validation(self):
+        from prepare_data import save_image
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as t:
+            row={'image_id':'fake','image_link':'https://evil.example/train2017/000000000001.jpg'}
+            with self.assertRaises(ValueError):save_image(None,row,'vsr',Path(t))
     def test_cvbench_answer(self):
         d=FakeDataset([{'idx':14,'question':'Count the people','choices':['0','1','2'],
                         'answer':'(C)','task':'count','source':'COCO','source_filename':'file.jpg',
