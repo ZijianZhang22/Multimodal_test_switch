@@ -24,7 +24,7 @@ done
   --work "$WORK" --language-dir "$LANG_WORK" --out "$OUT" \
   --languages "${LANGS[@]}" --budgets "${BUDGET_LIST[@]}" --seeds "${SEED_LIST[@]}" \
   --val-size "${VAL_SIZE:-200}" --val-seed "${VAL_SEED:-20261128}" \
-  --fractions "${FRACTIONS[@]}" --dim "${DIM:-128}" --batch "${BATCH:-256}" \
+  --fractions "${FRACTIONS[@]}" --dim "${DIM:-128}" --mode "${RUN_MODE:-all}" --batch "${BATCH:-256}" \
   --initial-steps "${INITIAL_STEPS:-20}" --extra-steps "${EXTRA_STEPS:-10}" \
   --self-rounds "${SELF_ROUNDS:-3}" --lambda-z "${LAMBDA_Z:-1.0}" \
   --temperature "${CONF_TEMPERATURE:-0.025}" --max-pseudo "${MAX_PSEUDO:-200}" \
