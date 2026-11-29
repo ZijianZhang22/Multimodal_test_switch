@@ -84,6 +84,37 @@ def cov_from_pairs(x,y,weights,normalizer):
     return x.T@(weights[:,None]*y)/float(normalizer)
 
 
+def bounded_orthogonal_update(old, candidate, max_w_change=None):
+    """Project a damped update back onto O(d) with a HARD Frobenius step cap.
+
+    max_w_change=None: exact historical Procrustes step, useful as a control.
+    For a smaller step, interpolate old/candidate and take polar; if its
+    Frobenius distance still exceeds the cap, halve the interpolation weight.
+    This preserves orthogonality and never changes any training or test labels.
+    """
+    a=np.asarray(old,dtype=np.float64)
+    b=np.asarray(candidate,dtype=np.float64)
+    if a.shape!=b.shape or a.ndim!=2 or a.shape[0]!=a.shape[1]:
+        raise ValueError('Orthogonal update requires matching square maps')
+    if not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError('Nonfinite orthogonal update')
+    if max_w_change is None:
+        return b.copy()
+    if not np.isfinite(max_w_change) or max_w_change<=0:
+        raise ValueError('max_w_change must be finite and positive, or None')
+    distance=float(np.linalg.norm(b-a))
+    if distance<=max_w_change:
+        return b.copy()
+    interpolation=min(1.,float(max_w_change)/distance)
+    for _ in range(24):
+        new=polar((1.-interpolation)*a+interpolation*b)
+        if np.linalg.norm(new-a)<=max_w_change*(1.+1e-10):
+            return new
+        interpolation*=.5
+    # For an extremely small cap or an ill-conditioned antipodal midpoint.
+    return a.copy()
+
+
 @dataclass
 class RefinementResult:
     W:np.ndarray
@@ -92,7 +123,7 @@ class RefinementResult:
 
 def refine_confidence(x_pool,y_pool,z_pool,anchors_x,anchors_y,w0,*,
                       seed=0,iterations=10,batch=256,lambda_y=1.,lambda_z=1.,
-                      keep_fraction=.5,temperature=.025,confidence=True):
+                      keep_fraction=.5,temperature=.025,confidence=True,max_w_change=None):
     """Weighted minibatch Hungarian pseudo-matching + anchor Procrustes.
 
     Samples Y and Z from independent deterministic RNG streams, so the same
@@ -131,8 +162,12 @@ def refine_confidence(x_pool,y_pool,z_pool,anchors_x,anchors_y,w0,*,
                 log={'matches':len(rows),'selected':len(rows),'mean_weight':1.}
             cov+=weight*cov_from_pairs(ax,ay,ww,min(len(xs),len(ys)))
             for k,v in log.items():info[name+'_'+k]=v
-        w_next=polar(cov)
+        candidate=polar(cov)
+        info['candidate_w_change_fro']=float(np.linalg.norm(candidate-w))
+        w_next=bounded_orthogonal_update(w,candidate,max_w_change)
         info['w_change_fro']=float(np.linalg.norm(w_next-w))
+        info['step_capped']=bool(max_w_change is not None and
+                                 info['candidate_w_change_fro']>max_w_change)
         w=w_next
         history.append(info)
     return RefinementResult(w,history)
@@ -140,7 +175,7 @@ def refine_confidence(x_pool,y_pool,z_pool,anchors_x,anchors_y,w0,*,
 
 def refine_self_learning(x_pool,y_pool,z_pool,anchors_x,anchors_y,w0,*,
                          iterations=3,lambda_y=1.,lambda_z=1.,keep_fraction=.35,
-                         temperature=.025,max_pseudo=200,pseudo_strength=1.):
+                         temperature=.025,max_pseudo=200,pseudo_strength=1.,max_w_change=None):
     """Refresh train-only mutual-nearest-neighbor pseudo-dictionaries each round.
 
     Each target pool has a separate MNN dictionary. No pseudo-matched rows
@@ -166,8 +201,12 @@ def refine_self_learning(x_pool,y_pool,z_pool,anchors_x,anchors_y,w0,*,
             cov+=lam*pseudo_strength*cov_from_pairs(xx,yy,weight,min(len(x_pool),len(pool)))
             for k,v in log.items():info[name+'_'+k]=v
             info[name+'_used']=len(weight)
-        nxt=polar(cov)
+        candidate=polar(cov)
+        info['candidate_w_change_fro']=float(np.linalg.norm(candidate-w))
+        nxt=bounded_orthogonal_update(w,candidate,max_w_change)
         info['w_change_fro']=float(np.linalg.norm(nxt-w))
+        info['step_capped']=bool(max_w_change is not None and
+                                 info['candidate_w_change_fro']>max_w_change)
         w=nxt
         history.append(info)
     return RefinementResult(w,history)
