@@ -91,7 +91,7 @@ def run(a):
         raise ValueError('Invalid budgets/seeds/fractions')
     if min(a.initial_steps,a.extra_steps,a.self_rounds,a.batch,a.clusters,a.restarts,a.dim,a.bootstrap)<1:
         raise ValueError('Invalid integer hyperparameter')
-    if a.temperature<=0 or a.lambda_z<=0 or a.pseudo_strength<=0 or a.max_pseudo<=0:
+    if a.temperature<=0 or a.lambda_z<=0 or a.pseudo_strength<=0 or a.max_pseudo<=0 or (a.max_w_change is not None and a.max_w_change<=0):
         raise ValueError('Bad weight or confidence settings')
     with np.load(a.work/'features.npz',allow_pickle=False) as f:d={k:f[k] for k in f.files}
     audit_ids(d)
@@ -109,6 +109,7 @@ def run(a):
         'fractions':a.fractions,'dim':a.dim,'batch':a.batch,'initial_steps':a.initial_steps,
         'extra_steps':a.extra_steps,'self_rounds':a.self_rounds,'lambda_z':a.lambda_z,
         'temperature':a.temperature,'pseudo_strength':a.pseudo_strength,'max_pseudo':a.max_pseudo,
+        'max_w_change':a.max_w_change,
         'features_sha256':stable_hash(a.work/'features.npz'),
         'language_features_sha256':{lang:stable_hash(a.language_dir/f'{lang}_features.npz')
                                     for lang in a.languages if lang!='zh'},
@@ -137,14 +138,15 @@ def run(a):
             z=n[third_type]
             uniform=refine_confidence(n['x_pool'],n['y_pool'],z,ax,ay,base['W'],
                seed=seed,iterations=a.extra_steps,batch=a.batch,lambda_z=a.lambda_z,
-               temperature=a.temperature,confidence=False)
+               temperature=a.temperature,confidence=False,max_w_change=a.max_w_change)
             fitted['extra_steps_'+third_type]={**base,'W':uniform.W}
             diagnostics.append({'language':lang,'budget':budget,'seed':seed,
                  'method':'extra_steps_'+third_type,'history':uniform.history})
             for fraction in a.fractions:
                 conf=refine_confidence(n['x_pool'],n['y_pool'],z,ax,ay,base['W'],
                    seed=seed,iterations=a.extra_steps,batch=a.batch,lambda_z=a.lambda_z,
-                   keep_fraction=fraction,temperature=a.temperature,confidence=True)
+                   keep_fraction=fraction,temperature=a.temperature,confidence=True,
+                   max_w_change=a.max_w_change)
                 conf_tag='confidence_'+third_type+f'_f{fraction:g}'
                 fitted[conf_tag]={**base,'W':conf.W}
                 diagnostics.append({'language':lang,'budget':budget,'seed':seed,
@@ -152,7 +154,7 @@ def run(a):
                 sl=refine_self_learning(n['x_pool'],n['y_pool'],z,ax,ay,conf.W,
                     iterations=a.self_rounds,lambda_z=a.lambda_z,keep_fraction=fraction,
                     temperature=a.temperature,max_pseudo=a.max_pseudo,
-                    pseudo_strength=a.pseudo_strength)
+                    pseudo_strength=a.pseudo_strength,max_w_change=a.max_w_change)
                 sl_tag='selflearn_'+third_type+f'_f{fraction:g}'
                 fitted[sl_tag]={**base,'W':sl.W}
                 diagnostics.append({'language':lang,'budget':budget,'seed':seed,
@@ -232,6 +234,8 @@ def main():
     p.add_argument('--temperature',type=float,default=.025)
     p.add_argument('--max-pseudo',type=int,default=200)
     p.add_argument('--pseudo-strength',type=float,default=1.)
+    p.add_argument('--max-w-change',type=float,default=None,
+                   help='Optional hard cap on Frobenius norm of each extra/refinement W update; omit for legacy behavior')
     p.add_argument('--bootstrap',type=int,default=400)
     p.add_argument('--clusters',type=int,default=20)
     p.add_argument('--restarts',type=int,default=5)
