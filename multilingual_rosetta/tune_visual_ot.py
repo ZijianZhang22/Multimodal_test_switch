@@ -39,6 +39,21 @@ def training_anchor_indices(train_ids,budget,seed):
     return np.sort(picked)
 
 
+def nested_training_anchor_indices(train_ids,budget,seed):
+    """Nested anchor prefixes for a valid few-pair learning curve.
+
+    For fixed train_ids and seed, A_10 is contained in A_25, etc.
+    This is deliberately different from the historical independent-budget
+    sampling; old checkpoints must not be reused for this protocol.
+    """
+    candidates=np.asarray(train_ids)
+    if candidates.ndim!=1 or len(np.unique(candidates))!=len(candidates):
+        raise ValueError('Train IDs must be a unique 1D array')
+    if not 1<=budget<=len(candidates):
+        raise ValueError('Invalid supervised budget')
+    return np.sort(np.random.default_rng(seed).permutation(candidates)[:budget])
+
+
 def prepare_target(d,train_idx,dim):
     # Same CLIP projection for English/image, separate modality means.
     e_fit=np.concatenate([d['e_pair'][train_idx],d['e_bridge'],d['e_bank']],axis=0)
