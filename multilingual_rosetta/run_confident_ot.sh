@@ -10,6 +10,10 @@ read -r -a LANGS <<< "${LANGUAGES:-zh de}"
 read -r -a BUDGET_LIST <<< "${BUDGETS:-50}"
 read -r -a SEED_LIST <<< "${SEEDS:-0}"
 read -r -a FRACTIONS <<< "${CONF_FRACTIONS:-0.35 0.65}"
+CAP_ARGS=()
+if [[ -n "${MAX_W_CHANGE:-}" && "${MAX_W_CHANGE}" != none ]]; then
+  CAP_ARGS=(--max-w-change "$MAX_W_CHANGE")
+fi
 [[ -x "$PY" ]] || { echo "Missing $PY (run multilingual_rosetta/run_oneclick.sh first)" >&2; exit 2; }
 [[ -s "$WORK/features.npz" ]] || { echo "Missing $WORK/features.npz" >&2; exit 2; }
 for lang in "${LANGS[@]}";do
@@ -24,4 +28,5 @@ done
   --initial-steps "${INITIAL_STEPS:-20}" --extra-steps "${EXTRA_STEPS:-10}" \
   --self-rounds "${SELF_ROUNDS:-3}" --lambda-z "${LAMBDA_Z:-1.0}" \
   --temperature "${CONF_TEMPERATURE:-0.025}" --max-pseudo "${MAX_PSEUDO:-200}" \
-  --pseudo-strength "${PSEUDO_STRENGTH:-1.0}" --bootstrap "${BOOTSTRAP:-400}"
+  --pseudo-strength "${PSEUDO_STRENGTH:-1.0}" --bootstrap "${BOOTSTRAP:-400}" \
+  "${CAP_ARGS[@]}"
