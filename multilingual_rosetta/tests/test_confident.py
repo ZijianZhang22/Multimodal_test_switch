@@ -50,6 +50,33 @@ class TestConfidentOT(unittest.TestCase):
         self.assertEqual(one.history,two.history)
         self.assertTrue(all(i['text_selected']==24 for i in one.history))
 
+    def test_hard_step_cap_preserves_orthogonality(self):
+        from confident_ot import bounded_orthogonal_update
+        rng=np.random.default_rng(76)
+        old=np.eye(12)
+        candidate=polar(rng.standard_normal((12,12)))
+        for cap in (0.01,0.15,0.5):
+            updated=bounded_orthogonal_update(old,candidate,cap)
+            self.assertLessEqual(np.linalg.norm(updated-old),cap+1e-8)
+            self.assertTrue(np.allclose(updated.T@updated,old,atol=1e-7))
+        self.assertTrue(np.array_equal(bounded_orthogonal_update(old,candidate,None),candidate))
+        with self.assertRaises(ValueError):
+            bounded_orthogonal_update(old,candidate,0)
+
+    def test_capped_confidence_and_self_learning(self):
+        rng=np.random.default_rng(1234)
+        x=unit(rng.normal(size=(60,6)))
+        y=x@polar(rng.normal(size=(6,6)))
+        start=np.eye(6)
+        c=refine_confidence(x[10:],y[10:],y[10:],x[:10],y[:10],start,
+                            iterations=3,batch=20,max_w_change=0.12)
+        self.assertTrue(all(h['w_change_fro']<=0.12+1e-8 for h in c.history))
+        self.assertTrue(np.allclose(c.W.T@c.W,np.eye(6),atol=1e-7))
+        sl=refine_self_learning(x[10:],y[10:],y[10:],x[:10],y[:10],c.W,
+                                iterations=2,max_w_change=0.12)
+        self.assertTrue(all(h['w_change_fro']<=0.12+1e-8 for h in sl.history))
+        self.assertTrue(np.allclose(sl.W.T@sl.W,np.eye(6),atol=1e-7))
+
     def test_no_label_input_required(self):
         self.assertEqual(refine_confidence.__code__.co_varnames[:6],
                          ('x_pool','y_pool','z_pool','anchors_x','anchors_y','w0'))
