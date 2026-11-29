@@ -15,7 +15,7 @@ ROOT=HERE.parent
 sys.path[:0]=[str(ROOT),str(ROOT/'visual_anchor'),str(HERE)]
 from multilingual_rosetta.geometry import audit_ids,pair_hits,compare_hits,unit
 from multilingual_rosetta.run import load_sources
-from multilingual_rosetta.tune_visual_ot import (split_anchor_candidates,training_anchor_indices,
+from multilingual_rosetta.tune_visual_ot import (split_anchor_candidates,training_anchor_indices,nested_training_anchor_indices,
                                                 prepare_target,make_language_views,stable_hash)
 from confident_ot import refine_confidence,refine_self_learning
 
@@ -85,6 +85,7 @@ def config_key(tag,lang,seed,budget,frac):
 
 def run(a):
     if not a.languages or not a.seeds or not a.fractions or not a.budgets:raise ValueError('Empty grid')
+    if a.mode not in ('baseline','all'):raise ValueError('Invalid experiment mode')
     if len(set(a.languages))!=len(a.languages) or len(set(a.seeds))!=len(a.seeds):raise ValueError('Duplicate languages/seeds')
     if len(set(a.budgets))!=len(a.budgets) or len(set(a.fractions))!=len(a.fractions):raise ValueError('Duplicate grid')
     if not all(0<f<=1 for f in a.fractions) or min(a.budgets)<1 or min(a.seeds)<0:
@@ -110,6 +111,7 @@ def run(a):
         'extra_steps':a.extra_steps,'self_rounds':a.self_rounds,'lambda_z':a.lambda_z,
         'temperature':a.temperature,'pseudo_strength':a.pseudo_strength,'max_pseudo':a.max_pseudo,
         'max_w_change':a.max_w_change,
+        'anchor_selection':'nested_prefix_permutation_v2','mode':a.mode,
         'features_sha256':stable_hash(a.work/'features.npz'),
         'language_features_sha256':{lang:stable_hash(a.language_dir/f'{lang}_features.npz')
                                     for lang in a.languages if lang!='zh'},
@@ -119,10 +121,28 @@ def run(a):
     if protocol.exists() and json.loads(protocol.read_text())!=spec:
         raise ValueError('Output config changed; use fresh OUT')
     if not protocol.exists():atomic_json(protocol,spec)
+    # Persist the exact disclosed pairs and prove nestedness for every seed.
+    anchor_audit={}
+    for seed in a.seeds:
+        chosen={b:nested_training_anchor_indices(train_idx,b,seed) for b in a.budgets}
+        sizes=sorted(chosen)
+        for small,big in zip(sizes,sizes[1:]):
+            if not set(chosen[small]).issubset(set(chosen[big])):
+                raise AssertionError('Non-nested anchor budgets')
+        for budget,indices in chosen.items():
+            if np.intersect1d(indices,val_idx).size:
+                raise AssertionError('Validation IDs leaked into supervised anchors')
+        anchor_audit[str(seed)]={str(b):d['e_pair_ids'][chosen[b]].astype(str).tolist()
+                                 for b in sizes}
+    audit_path=a.out/'anchor_sets.json'
+    if audit_path.exists():
+        if json.loads(audit_path.read_text(encoding='utf-8'))!=anchor_audit:
+            raise ValueError('Anchor identities changed; use a new OUT')
+    else:atomic_json(audit_path,anchor_audit)
     rows=[];diagnostics=[];comparison=[];cross_emb={}
     for budget in a.budgets:
       for seed in a.seeds:
-       anchors=training_anchor_indices(train_idx,budget,seed)
+       anchors=nested_training_anchor_indices(train_idx,budget,seed)
        if len(np.intersect1d(anchors,val_idx)):
            raise AssertionError('Leaked validation pair')
        for lang,v in views.items():
@@ -132,7 +152,7 @@ def run(a):
             base=fit_original(v,anchors,seed,third_type,a)
             fitted[tag]=base
         for tag,base in list(fitted.items()):
-            if tag=='text_only':continue
+            if a.mode=='baseline' or tag=='text_only':continue
             third_type='visual' if tag=='joint_visual' else 'caption'
             n,ax,ay=views_for_map(v,base,anchors)
             z=n[third_type]
@@ -182,7 +202,7 @@ def run(a):
             parent=('joint_visual' if 'visual' in tag else 'joint_caption')
             for base_name in dict.fromkeys([parent,'text_only',
                   'extra_steps_visual' if 'visual' in tag else 'extra_steps_caption']):
-                if tag==base_name:continue
+                if tag==base_name or base_name not in hitdict:continue
                 comp=compare_hits(hitdict[tag]['R@1'],hitdict[base_name]['R@1'],seed,a.bootstrap)
                 comparison.append({'language':lang,'budget':budget,'seed':seed,'method':tag,
                                    'baseline':base_name,**comp})
@@ -211,6 +231,17 @@ def run(a):
                         'macro_R@1':float(np.mean([r['R@1'] for r in selected])),
                         'macro_R@5':float(np.mean([r['R@5'] for r in selected]))})
     write_csv(a.out/'validation_summary.csv',summary)
+    learning_curve=[]
+    for language in a.languages:
+        for budget in sorted(a.budgets):
+            for tag in sorted(set(row['method'] for row in rows)):
+                sample=[row for row in rows if row['language']==language and row['budget']==budget and row['method']==tag]
+                if not sample:continue
+                learning_curve.append({'language':language,'budget':budget,'method':tag,'n_seeds':len(sample),
+                    'mean_R@1':float(np.mean([row['R@1'] for row in sample])),
+                    'std_R@1':float(np.std([row['R@1'] for row in sample],ddof=1)) if len(sample)>1 else None,
+                    'mean_R@5':float(np.mean([row['R@5'] for row in sample]))})
+    write_csv(a.out/'learning_curve.csv',learning_curve)
     print('SAVED',a.out/'validation_results.csv',a.out/'validation_summary.csv',flush=True)
 
 
@@ -226,6 +257,7 @@ def main():
     p.add_argument('--val-seed',type=int,default=20261128)
     p.add_argument('--fractions',nargs='+',type=float,default=[.35,.65])
     p.add_argument('--dim',type=int,default=128)
+    p.add_argument('--mode',choices=['baseline','all'],default='all',help='Baseline-only budget sweep or all confidence/self-learning arms')
     p.add_argument('--batch',type=int,default=256)
     p.add_argument('--initial-steps',type=int,default=20)
     p.add_argument('--extra-steps',type=int,default=10)
