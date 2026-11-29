@@ -19,6 +19,18 @@ class TestTuning(unittest.TestCase):
             self.assertEqual(len(anchors),50)
             self.assertFalse(set(anchors)&set(val))
             self.assertTrue(set(anchors).issubset(set(train)))
+    def test_nested_anchor_prefixes_and_separation(self):
+        from tune_visual_ot import nested_training_anchor_indices
+        train,val=split_anchor_candidates(1000,200,20261128)
+        for seed in (0,1,2):
+            chosen={n:set(nested_training_anchor_indices(train,n,seed)) for n in (10,25,50,100,200)}
+            for smaller,bigger in ((10,25),(25,50),(50,100),(100,200)):
+                self.assertTrue(chosen[smaller].issubset(chosen[bigger]))
+            self.assertFalse(chosen[200].intersection(val))
+            self.assertEqual(len(chosen[200]),200)
+        with self.assertRaises(ValueError):
+            nested_training_anchor_indices(np.array([1,1,2]),2,0)
+
     def test_bad_size_and_budget(self):
         with self.assertRaises(ValueError):split_anchor_candidates(1000,10,0)
         with self.assertRaises(ValueError):split_anchor_candidates(1000,999,0)
