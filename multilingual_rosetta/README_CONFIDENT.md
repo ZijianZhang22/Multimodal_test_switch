@@ -76,3 +76,48 @@ python -m unittest discover -s multilingual_rosetta/tests -v
 python -m py_compile multilingual_rosetta/confident_ot.py multilingual_rosetta/run_confident_ot.py
 bash -n multilingual_rosetta/run_confident_ot.sh
 ```
+
+## Code audit update: paired-budget learning curves (2026-11-28)
+
+The original run selected anchors separately via `rng.choice(train_ids, budget)`. Different
+budgets for the same seed **were not nested**. This confounded changes in supervision
+count with changes in which images were selected.
+
+The corrected `run_confident_ot.py` uses one fixed per-seed random permutation of
+the non-validation candidate IDs, then prefixes of 10/25/50/100/200 IDs. It audits
+nesting and disjointness and writes `anchor_sets.json` alongside a separately
+versioned `protocol.json`. Prior run outputs are **not comparable** as a nested
+learning curve and must remain in their old directories.
+
+For an economical **baseline-only** pair-budget curve (no self-learning):
+```bash
+cd /workspace/Multimodal_test_switch
+git pull origin experiment/vlm-unsupervised-a-b
+RUN_MODE=baseline LANGUAGES='zh de' BUDGETS='10 25 50 100 200' \
+SEEDS='0 1 2' DIM=128 LAMBDA_Z=0.5 INITIAL_STEPS=20 \
+OUT=/workspace/rosetta_nested_pairs_baselines_v2 \
+bash multilingual_rosetta/run_confident_ot.sh
+```
+
+Then inspect `learning_curve.csv` separately for ZH/DE and
+`paired_differences.csv` for per-seed paired Visual–Text/Caption differences.
+The third-pool `joint_caption` control remains a key diagnostic.
+
+Only after the baseline learning curve is established, use
+`RUN_MODE=all MAX_W_CHANGE=0.15` and a **different OUT** to investigate
+confidence/self-learning. The cap applies only to post-initialization extra
+refinement and self-learning, not the original 20-step Rosetta fit; it preserves
+orthogonality and limits each additional matrix update's Frobenius norm.
+
+Testing: the nested-prefix invariant and bounded-update behavior were checked
+on local synthetic arrays. GitHub tests cover nested subset/disjointness,
+orthogonality, and capped confidence/self-learning steps. Full RunPod GPU and
+real-data end-to-end revalidation remain outstanding.
+
+**Still-open methodological caveats:** validation uses only 200 retrieval
+candidates (not a fresh held-out publication-quality dataset); weak 10-pair
+initialization in 128D remains a problem; high cosine margin is NOT calibrated
+semantic correctness; and the post-initialization "extra steps" update uses a
+related but not bit-for-bit identical update normalization to the original
+Rosetta implementation. Report methods as distinct algorithms, and avoid
+attributing every difference only to confidence screening.
