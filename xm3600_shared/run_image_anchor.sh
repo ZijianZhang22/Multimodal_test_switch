@@ -30,4 +30,7 @@ echo "[2/2] Evaluating true shared-image supervision vs independent shuffled-ima
  --seeds "${seeds[@]}" --methods "${methods[@]}" \
  --eval-split "${EVAL_SPLIT:-val}" --split-seed "${SPLIT_SEED:-20261130}" \
  --dim "${DIM:-128}" --prior "${PRIOR:-0.02}" \
+ --pivot-frame "${PIVOT_FRAME:-local}" \
+ --joint-cross-weight "${JOINT_CROSS_WEIGHT:-0.1}" \
+ --joint-iterations "${JOINT_ITERATIONS:-5}" \
  --bootstrap "${BOOTSTRAP:-1000}"

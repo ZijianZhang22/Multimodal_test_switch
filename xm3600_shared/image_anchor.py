@@ -100,6 +100,63 @@ def align_image_pairs(ckpt: dict, source: np.ndarray, image_targets: np.ndarray,
     return {**ckpt, 'W': w}, before, after
 
 
+
+def jointly_refine_two_maps(
+    zh_ckpt: dict, de_ckpt: dict,
+    zh_source: np.ndarray, de_source: np.ndarray,
+    zh_image_targets: np.ndarray, de_image_targets: np.ndarray,
+    *, prior: float, cross_weight: float, iterations: int,
+    cross_permutation: np.ndarray | None = None,
+) -> tuple[dict, dict]:
+    """Alternating orthogonal Procrustes for two shared-CLIP pivot matrices.
+
+    Same-image paired Chinese/German descriptions give INDIRECT cross-language
+    supervision, so this method is not fully unpaired. In the shuffled negative
+    control, shuffle both language-image IDs and cross-language rows.
+    """
+    if prior <= 0 or cross_weight < 0 or iterations < 1:
+        raise ValueError('prior > 0, cross_weight >= 0, iterations >= 1 required')
+    xz = unit(zh_source - zh_ckpt['mean_x'])
+    xd = unit(de_source - de_ckpt['mean_x'])
+    iz = unit(zh_image_targets)
+    id_ = unit(de_image_targets)
+    if not (xz.shape == xd.shape == iz.shape == id_.shape):
+        raise ValueError('Image/text matched supervision requires identical N,D')
+    n, d = xz.shape
+    if cross_permutation is not None:
+        if sorted(np.asarray(cross_permutation).tolist()) != list(range(n)):
+            raise ValueError('Cross permutation is not a complete permutation')
+        xd_cross = xd[cross_permutation]
+    else:
+        xd_cross = xd
+    wz0 = np.asarray(zh_ckpt['W'], dtype=np.float64)
+    wd0 = np.asarray(de_ckpt['W'], dtype=np.float64)
+    if wz0.shape != (d, d) or wd0.shape != (d, d):
+        raise ValueError('Map dimensionality mismatch')
+    az = prior * wz0 + xz.T @ iz / n
+    ad = prior * wd0 + xd.T @ id_ / n
+    c = xz.T @ xd_cross / n
+    wz, wd = wz0.copy(), wd0.copy()
+    for _ in range(iterations):
+        wz = polar(az + cross_weight * c @ wd)
+        wd = polar(ad + cross_weight * c.T @ wz)
+    return ({**zh_ckpt, 'W': wz}, {**de_ckpt, 'W': wd})
+
+
+def composition_error(zh_source: np.ndarray, de_source: np.ndarray,
+                      zh_map: dict, de_map: dict) -> float:
+    """Numerically verify composed Wzh @ Wde.T equals direct cosine scores."""
+    xz = unit(zh_source - zh_map['mean_x'])
+    xd = unit(de_source - de_map['mean_x'])
+    wz, wd = zh_map['W'], de_map['W']
+    a, b = xz @ wz, xd @ wd
+    direct = unit(a) @ unit(b).T
+    composed = xz @ (wz @ wd.T) @ xd.T
+    composed /= np.maximum(np.linalg.norm(a,axis=1)[:,None] *
+                           np.linalg.norm(b,axis=1)[None,:], 1e-12)
+    return float(np.max(np.abs(direct-composed)))
+
+
 def project(z: np.ndarray, ckpt: dict) -> np.ndarray:
     return unit(unit(z - ckpt['mean_x']) @ ckpt['W'])
 
@@ -223,6 +280,9 @@ def run(args):
     text_eval = {l:src_pca[l].transform(raw[l][pos]) for l in ('zh','de')}
     bank_text = {l:src_pca[l].transform(raw[l][split['visual_bank']]) for l in ('zh','de')}
     en_eval = en_pca.transform(raw['en'][pos])
+    # Both map-specific target offsets refer to the same CLIP PCA axes;
+    # optionally recover both to a single train-only English origin.
+    global_en_center = en_pca.transform(raw['en'][split['train']]).mean(axis=0,keepdims=True)
     export = args.out
     export.mkdir(parents=True,exist_ok=True)
     settings = {
@@ -231,7 +291,9 @@ def run(args):
         'split_seed':args.split_seed, 'split':args.eval_split,
         'methods':args.methods, 'german_pair_budgets':args.budgets,
         'image_pairs':args.image_pairs, 'seeds':args.seeds,
-        'prior':args.prior,
+        'prior':args.prior, 'pivot_frame':args.pivot_frame,
+        'joint_cross_weight':args.joint_cross_weight,
+        'joint_iterations':args.joint_iterations,
         'image_ID_supervision':'ZH and DE captions from the SAME bank image IDs -> shared image vector',
         'negative_control':'Independent derangements of bank image IDs for each language',
         'test_in_fit':False,
@@ -241,7 +303,7 @@ def run(args):
     if config.exists() and json.loads(config.read_text()) != settings:
         raise ValueError('New experiment settings in existing OUT. Use a new OUT directory')
     config.write_text(json.dumps(settings,indent=2,ensure_ascii=False))
-    rows, diagnostics, deltas, examples = [], [], [], []
+    rows, diagnostics, deltas, examples, matrix_audit = [], [], [], [], []
     hit_cache = {}
     for seed in args.seeds:
         for method in args.methods:
@@ -252,30 +314,68 @@ def run(args):
                     idx = chosen_image_indices(len(bank_images),seed,n)
                     selected_source = {l:bank_text[l][idx] for l in ('zh','de')}
                     real_target = bank_images[idx]
-                    for condition in ('base','matched','shuffled'):
+                    conditions = ('base','matched','shuffled','matched_joint','shuffled_joint')
+                    for condition in conditions:
                         new_maps = {}
-                        for l,base_map in (('zh',zh_base),('de',de_base)):
-                            if condition == 'base':
-                                new_maps[l] = base_map
-                                continue
-                            if condition == 'matched':
-                                target = real_target
+                        if condition in ('matched_joint','shuffled_joint'):
+                            if condition == 'matched_joint':
+                                tz=td=real_target
+                                cross_perm=None
                             else:
-                                # Different wrong image-ID pairing for ZH and DE;
-                                # a common permutation would unintentionally create
-                                # an artificial indirect ZH-DE matching signal.
-                                der = derangement(len(bank_images),seed+1001+(0 if l=='zh' else 100000))
-                                target = bank_images[der[idx]]
-                            new_maps[l],before,after = align_image_pairs(
-                                base_map,selected_source[l],target,args.prior)
-                            diagnostics.append({'seed':seed,'method':method,
-                                'de_pair_budget':de_budget,'image_pairs':n,
-                                'language':l,'condition':condition,
-                                'pair_cosine_before':before,'pair_cosine_after':after})
+                                dz=derangement(len(bank_images),seed+1001)
+                                dd=derangement(len(bank_images),seed+101001)
+                                tz,td=bank_images[dz[idx]],bank_images[dd[idx]]
+                                cross_perm=derangement(n,seed+982731)
+                            new_maps['zh'],new_maps['de']=jointly_refine_two_maps(
+                                zh_base,de_base,selected_source['zh'],selected_source['de'],
+                                tz,td,prior=args.prior,cross_weight=args.joint_cross_weight,
+                                iterations=args.joint_iterations,cross_permutation=cross_perm)
+                            for l,base_map,target in (('zh',zh_base,tz),('de',de_base,td)):
+                                x=unit(selected_source[l]-base_map['mean_x'])
+                                before=float(np.mean(np.sum((x@base_map['W'])*unit(target),axis=1)))
+                                after=float(np.mean(np.sum((x@new_maps[l]['W'])*unit(target),axis=1)))
+                                diagnostics.append({'seed':seed,'method':method,
+                                    'de_pair_budget':de_budget,'image_pairs':n,
+                                    'language':l,'condition':condition,
+                                    'pair_cosine_before':before,'pair_cosine_after':after})
+                        else:
+                            for l,base_map in (('zh',zh_base),('de',de_base)):
+                                if condition == 'base':
+                                    new_maps[l]=base_map
+                                    continue
+                                if condition == 'matched':
+                                    target=real_target
+                                else:
+                                    # Independent wrong image IDs in each language
+                                    der=derangement(len(bank_images),
+                                        seed+1001+(0 if l=='zh' else 100000))
+                                    target=bank_images[der[idx]]
+                                new_maps[l],before,after=align_image_pairs(
+                                    base_map,selected_source[l],target,args.prior)
+                                diagnostics.append({'seed':seed,'method':method,
+                                    'de_pair_budget':de_budget,'image_pairs':n,
+                                    'language':l,'condition':condition,
+                                    'pair_cosine_before':before,'pair_cosine_after':after})
+                        err=composition_error(text_eval['zh'],text_eval['de'],
+                                              new_maps['zh'],new_maps['de'])
+                        if err>1e-7:
+                            raise AssertionError(f'Composed Wzh@Wde.T does not match: {err}')
+                        matrix_audit.append({'seed':seed,'method':method,
+                            'de_text_pairs':de_budget,'image_pairs':n,
+                            'condition':condition,'composition_max_abs_error':err,
+                            'zh_orthogonality_max_error':float(np.max(np.abs(
+                                new_maps['zh']['W'].T@new_maps['zh']['W']-np.eye(args.dim)))),
+                            'de_orthogonality_max_error':float(np.max(np.abs(
+                                new_maps['de']['W'].T@new_maps['de']['W']-np.eye(args.dim))))})
                         zh=project(text_eval['zh'],new_maps['zh'])
                         de=project(text_eval['de'],new_maps['de'])
-                        en_zh=unit(en_eval-new_maps['zh']['mean_y'])
-                        en_de=unit(en_eval-new_maps['de']['mean_y'])
+                        if args.pivot_frame == 'common':
+                            zh=unit(zh+new_maps['zh']['mean_y']-global_en_center)
+                            de=unit(de+new_maps['de']['mean_y']-global_en_center)
+                            en_zh=en_de=unit(en_eval-global_en_center)
+                        else:
+                            en_zh=unit(en_eval-new_maps['zh']['mean_y'])
+                            en_de=unit(en_eval-new_maps['de']['mean_y'])
                         pairs = {'ZH-DE':(zh,de),'DE-ZH':(de,zh),
                                  'ZH-EN':(zh,en_zh),'DE-EN':(de,en_de),
                                  'ZH-I':(zh,eval_images),'DE-I':(de,eval_images)}
@@ -287,8 +387,9 @@ def run(args):
                                 'method':method,'zh_text_pairs':50,
                                 'de_text_pairs':de_budget,'image_pairs':n,
                                 'condition':condition,'prior':args.prior,
+                                'pivot_frame':args.pivot_frame,
                                 'direction':direction,'n':len(eval_ids),**m})
-                        if condition in ('base','matched'):
+                        if condition in ('base','matched','matched_joint'):
                             scores=zh @ de.T
                             chosen=np.argmax(scores,axis=1)
                             for ix in range(min(15,len(eval_ids))):
@@ -305,28 +406,30 @@ def run(args):
                         base=hit_cache[(seed,method,de_budget,n,'base',direction)]
                         matched=hit_cache[(seed,method,de_budget,n,'matched',direction)]
                         shuffled=hit_cache[(seed,method,de_budget,n,'shuffled',direction)]
+                        matched_joint=hit_cache[(seed,method,de_budget,n,'matched_joint',direction)]
+                        shuffled_joint=hit_cache[(seed,method,de_budget,n,'shuffled_joint',direction)]
                         for compared,baseline,aa,bb in (
                             ('matched','base',matched,base),
                             ('matched','shuffled',matched,shuffled),
                             ('shuffled','base',shuffled,base),
+                            ('matched_joint','matched',matched_joint,matched),
+                            ('matched_joint','base',matched_joint,base),
+                            ('matched_joint','shuffled_joint',matched_joint,shuffled_joint),
                         ):
                             deltas.append({'split':args.eval_split,'seed':seed,
                                 'method':method,'de_text_pairs':de_budget,
                                 'image_pairs':n,'direction':direction,
                                 'compared':compared,'baseline':baseline,
                                 **compare_hits(aa,bb,seed=seed,repeats=args.bootstrap)})
-                    observed = {
-                        condition:float(hit_cache[(seed,method,de_budget,n,condition,'ZH-DE')].mean())
-                        for condition in ('base','matched','shuffled')
-                    }
-                    print(f'{args.eval_split} seed={seed} de_text={de_budget} image_pairs={n} '
-                          f'{method}: ZH-DE R@1 base={observed["base"]:.3f} '
-                          f'matched={observed["matched"]:.3f} '
-                          f'shuffled={observed["shuffled"]:.3f}',flush=True)
+                    observed={condition:float(hit_cache[(seed,method,de_budget,n,condition,'ZH-DE')].mean())
+                              for condition in conditions}
+                    print(f'{args.eval_split} frame={args.pivot_frame} seed={seed} de_text={de_budget} image_pairs={n} '
+                          f'{method}: '+ ' '.join(f'{name}={score:.3f}' for name,score in observed.items()),flush=True)
                     save_csv(export / f'{args.eval_split}_image_anchor_retrieval.csv',rows)
                     save_csv(export / f'{args.eval_split}_image_anchor_deltas.csv',deltas)
                     save_csv(export / f'{args.eval_split}_image_anchor_train_diagnostics.csv',diagnostics)
                     save_csv(export / f'{args.eval_split}_image_anchor_examples.csv',examples)
+                    save_csv(export / f'{args.eval_split}_image_anchor_matrix_audit.csv',matrix_audit)
     print('FINISHED',export / f'{args.eval_split}_image_anchor_retrieval.csv',flush=True)
 
 
@@ -343,19 +446,23 @@ def main():
     p.add_argument('--eval-split',choices=['val','test'],default='val')
     p.add_argument('--split-seed',type=int,default=20261130)
     p.add_argument('--dim',type=int,default=128)
+    p.add_argument('--pivot-frame',choices=('local','common'),default='local')
+    p.add_argument('--joint-cross-weight',type=float,default=0.1)
+    p.add_argument('--joint-iterations',type=int,default=5)
     p.add_argument('--prior',type=float,default=0.02,
                    help='Polar refinement prior strength to original Rosetta map')
     p.add_argument('--bootstrap',type=int,default=1000)
     args=p.parse_args()
     if (not args.budgets or not args.methods or not args.image_pairs or not args.seeds
         or any(not 1<=b<=300 for b in args.budgets)
-        or any(not 1<=b<=400 for b in args.image_pairs)
+        or any(not 2<=b<=400 for b in args.image_pairs)
         or any(s<0 for s in args.seeds)
         or len(set(args.methods))!=len(args.methods)
         or len(set(args.budgets))!=len(args.budgets)
         or len(set(args.image_pairs))!=len(args.image_pairs)
         or len(set(args.seeds))!=len(args.seeds)
-        or args.dim<1 or args.prior<=0 or args.bootstrap<1):
+        or args.dim<1 or args.prior<=0 or args.bootstrap<1
+        or args.joint_cross_weight<0 or args.joint_iterations<1):
         p.error('Invalid budgets, prior, seeds or methods')
     args.data_dir=args.data_dir.resolve()
     args.base_out=args.base_out.resolve()
