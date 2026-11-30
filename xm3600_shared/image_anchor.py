@@ -148,7 +148,13 @@ def composition_error(zh_source: np.ndarray, de_source: np.ndarray,
     """Numerically verify composed Wzh @ Wde.T equals direct cosine scores."""
     xz = unit(zh_source - zh_map['mean_x'])
     xd = unit(de_source - de_map['mean_x'])
-    wz, wd = zh_map['W'], de_map['W']
+    # Map checkpoints can store W as float32. If Wzh @ Wde.T is
+    # multiplied in float32, roundoff (~1e-7 at d=128) can falsely trigger
+    # the algebraic equality assertion even though composition is correct.
+    # Evaluate both routes in float64 so this audit tests composition rather
+    # than mixed-precision accumulation error.
+    wz = np.asarray(zh_map['W'], dtype=np.float64)
+    wd = np.asarray(de_map['W'], dtype=np.float64)
     a, b = xz @ wz, xd @ wd
     direct = unit(a) @ unit(b).T
     composed = xz @ (wz @ wd.T) @ xd.T
@@ -358,7 +364,7 @@ def run(args):
                                     'pair_cosine_before':before,'pair_cosine_after':after})
                         err=composition_error(text_eval['zh'],text_eval['de'],
                                               new_maps['zh'],new_maps['de'])
-                        if err>1e-7:
+                        if err>1e-6:
                             raise AssertionError(f'Composed Wzh@Wde.T does not match: {err}')
                         matrix_audit.append({'seed':seed,'method':method,
                             'de_text_pairs':de_budget,'image_pairs':n,

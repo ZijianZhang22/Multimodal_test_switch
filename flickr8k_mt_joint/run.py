@@ -227,7 +227,7 @@ def evaluate(args, ids, raw_test, target, maps, condition):
         "EN-I":(unit(target["e_test"]-maps["zh"]["mean_y"]),image),
     }
     err = composition_error(raw_test["zh"],raw_test["de"],maps["zh"],maps["de"])
-    if err > 1e-7:
+    if err > 1e-6:
         raise AssertionError("Two-map composition W_zh @ W_de.T failed: " + str(err))
     output, hits = [], {}
     for direction, (query, candidate) in pairs.items():

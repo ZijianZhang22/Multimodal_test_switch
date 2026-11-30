@@ -22,6 +22,21 @@ class FlickrMTTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             split_anchor_indices(120,50,100,0)
 
+    def test_float32_checkpoint_composition_is_not_false_failure(self):
+        # Real Rosetta checkpoints store maps as float32; composing them in
+        # float32 can accumulate ~1e-7 error at 128 dimensions.
+        rng=np.random.default_rng(120)
+        n,d=128,128
+        z=rng.normal(size=(n,d)).astype('float32')
+        g=rng.normal(size=(n,d)).astype('float32')
+        wz=np.linalg.qr(rng.normal(size=(d,d)))[0].astype('float32')
+        wd=np.linalg.qr(rng.normal(size=(d,d)))[0].astype('float32')
+        az={'W':wz,'mean_x':np.zeros((1,d),dtype='float32'),
+            'mean_y':np.zeros((1,d),dtype='float32')}
+        ad={'W':wd,'mean_x':np.zeros((1,d),dtype='float32'),
+            'mean_y':np.zeros((1,d),dtype='float32')}
+        self.assertLess(composition_error(z,g,az,ad),1e-10)
+
     def test_two_map_composition(self):
         rng=np.random.default_rng(99)
         n,d=80,12
