@@ -87,8 +87,8 @@ def align_image_pairs(ckpt: dict, source: np.ndarray, image_targets: np.ndarray,
         raise ValueError('Base W must be square')
     if not np.allclose(w0.T @ w0, np.eye(w0.shape[0]), atol=.03):
         raise ValueError('Rosetta W is not approximately orthogonal')
-    if prior <= 0:
-        raise ValueError('prior strength must be positive')
+    if not np.isfinite(prior) or prior < 0:
+        raise ValueError('prior must be finite and >= 0; zero disables the frozen-map anchor')
     x = unit(source - ckpt['mean_x'])
     y = unit(image_targets)
     if x.shape != y.shape or len(x) < 1:
@@ -114,8 +114,9 @@ def jointly_refine_two_maps(
     supervision, so this method is not fully unpaired. In the shuffled negative
     control, shuffle both language-image IDs and cross-language rows.
     """
-    if prior <= 0 or cross_weight < 0 or iterations < 1:
-        raise ValueError('prior > 0, cross_weight >= 0, iterations >= 1 required')
+    if (not np.isfinite(prior) or prior < 0 or
+            not np.isfinite(cross_weight) or cross_weight < 0 or iterations < 1):
+        raise ValueError('prior >= 0, cross_weight >= 0, iterations >= 1 required')
     xz = unit(zh_source - zh_ckpt['mean_x'])
     xd = unit(de_source - de_ckpt['mean_x'])
     iz = unit(zh_image_targets)

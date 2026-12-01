@@ -579,7 +579,8 @@ def main():
         or args.consistency<0 or args.prior<0 or args.gate_strength<0
         or args.graph_max_drift<0
         or args.pivot_image_pairs<2 or args.pivot_image_pairs>500
-        or args.pivot_prior<=0 or args.pivot_cross_weight<0
+        or not np.isfinite(args.pivot_prior) or args.pivot_prior<0
+        or not np.isfinite(args.pivot_cross_weight) or args.pivot_cross_weight<0
         or args.pivot_joint_iterations<1 or args.encode_batch<1
         or args.ot_steps<0 or args.ot_batch<8 or args.ot_sinkhorn_steps<1
         or args.ot_epsilon<=0 or not 0<=args.ot_min_confidence<1
