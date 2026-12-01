@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Nested FR text-link and ZH/DE visual-image-pair budget ablations.
+"""Extended French text-pair and image-pivot budget ablation.
 
-French has ZERO paired visual training. All conditions reuse same French
-train-only PCA, source captions, image bank, test queries and frozen
-original Rosetta ZH/DE maps. No French OT/graph; use equal 50/50 fusion.
+Original 50/100/200/350 text-pair training links stay exactly nested.
+Budgets above 385 extend training to l_pool (1000 more disjoint train IDs).
+CAUTION: l_pair Chinese is machine translated from English whereas l_pool
+Chinese is native, so after 385 pairs the text-link source distribution
+also changes. No French image vectors or image-text loss are ever used;
+image IDs ARE used to construct cross-language text links.
 """
 from __future__ import annotations
 
@@ -24,49 +27,61 @@ METRICS=("R@1","R@5","R@10")
 REFERENCE_BUDGET=50
 
 
-def nested_links(n,forbidden,budgets,cal_pairs,seed):
-    """Fit pairs nested with exactly the OLD 50-pair and 40-cal reference.
+def nested_links(n_pair, forbidden, budgets, cal_pairs, seed, n_pool=0):
+    """Return disjoint, nested FR text-link supervision.
 
-    Reserve the first 50 FR-ZH, first 50 FR-DE and both held-out text
-    calibration pools according to old text_link_split. Append disjoint
-    training links from the remaining fixed random permutation.
+    The first 350 links on each path exactly match the prior experiment.
+    For budgets >385, additional links come from disjoint l_pool captions.
+    Indices >= n_pair denote rows from l_pool, not new images.
     """
     budgets=sorted(set(int(v) for v in budgets))
     if not budgets or budgets[0]<REFERENCE_BUDGET:
-        raise ValueError("Each FR link budget must be >=50")
-    prior=text_link_split(n,forbidden,REFERENCE_BUDGET,cal_pairs,seed)
-    remain=np.setdiff1d(np.arange(n,dtype=np.int64),
-                       np.asarray(forbidden,dtype=np.int64),assume_unique=True)
-    maximum=budgets[-1]
-    if 2*(maximum+cal_pairs)>len(remain):
-        allowed=(len(remain)-2*cal_pairs)//2
-        raise ValueError(f"Max disjoint pairs per path is {allowed}, got {maximum}")
-    permutation=np.random.default_rng(seed+310009).permutation(remain)
+        raise ValueError("Each text-link budget must be >=50")
+    forbidden=np.asarray(forbidden,dtype=np.int64)
+    if len(np.unique(forbidden))!=len(forbidden) or np.any(forbidden<0) or np.any(forbidden>=n_pair):
+        raise ValueError("Invalid original frozen pivot anchor indices")
+    fixed=text_link_split(n_pair,forbidden,REFERENCE_BUDGET,cal_pairs,seed)
+    remain=np.setdiff1d(np.arange(n_pair,dtype=np.int64),forbidden,assume_unique=True)
+    perm=np.random.default_rng(seed+310009).permutation(remain)
+    # Original 350 split: zh adds perm[180:480], de adds perm[480:780]
     cursor=2*(REFERENCE_BUDGET+cal_pairs)
-    additional=maximum-REFERENCE_BUDGET
-    ext_zh=permutation[cursor:cursor+additional]
-    ext_de=permutation[cursor+additional:cursor+2*additional]
-    if len(ext_zh)!=additional or len(ext_de)!=additional:
-        raise AssertionError("Not enough train captions for nested budget")
-    result={}
+    retained=350-REFERENCE_BUDGET
+    if len(perm)<cursor+2*retained:
+        raise ValueError("Not enough original training captions for 350-pair reference")
+    zh_extra=perm[cursor:cursor+retained]
+    de_extra=perm[cursor+retained:cursor+2*retained]
+    leftover=perm[cursor+2*retained:]
+    # If odd, do not add an unbalanced training link to one path only.
+    balanced=len(leftover)//2
+    zh_rem=leftover[:balanced]
+    de_rem=leftover[balanced:2*balanced]
+    new_pool=np.random.default_rng(seed+410127).permutation(n_pool)+n_pair
+    new_half=len(new_pool)//2
+    zh_candidates=np.r_[fixed["zh_fit"],zh_extra,zh_rem,new_pool[:new_half]]
+    de_candidates=np.r_[fixed["de_fit"],de_extra,de_rem,new_pool[new_half:2*new_half]]
+    max_budget=min(len(zh_candidates),len(de_candidates))
+    if budgets[-1]>max_budget:
+        raise ValueError(f"Max disjoint pairs per FR language path = {max_budget}; requested {budgets[-1]}")
+    results={}
     for budget in budgets:
-        k=budget-REFERENCE_BUDGET
         allocation={
-            "zh_fit":np.r_[prior["zh_fit"],ext_zh[:k]],
-            "de_fit":np.r_[prior["de_fit"],ext_de[:k]],
-            "zh_cal":prior["zh_cal"].copy(),
-            "de_cal":prior["de_cal"].copy(),
+            "zh_fit":zh_candidates[:budget].copy(),
+            "de_fit":de_candidates[:budget].copy(),
+            "zh_cal":fixed["zh_cal"].copy(),
+            "de_cal":fixed["de_cal"].copy(),
         }
-        ids=np.r_[np.concatenate(list(allocation.values())),forbidden]
+        ids=np.concatenate([*allocation.values(),forbidden])
         if len(np.unique(ids))!=len(ids):
-            raise AssertionError("Overlapping FR links, calibration, or pivot anchors")
-        result[budget]=allocation
-    for first,next_ in zip(budgets,budgets[1:]):
-        for path in ("zh_fit","de_fit"):
-            np.testing.assert_array_equal(
-                result[first][path],result[next_][path][:first])
-    return result
-
+            raise AssertionError("Text links, calibration and pivot anchors overlap")
+        results[budget]=allocation
+    for first,second in zip(budgets,budgets[1:]):
+        for lang in ("zh_fit","de_fit"):
+            np.testing.assert_array_equal(results[first][lang],
+                                          results[second][lang][:first])
+    if 50 in results:
+        for key in fixed:
+            np.testing.assert_array_equal(results[50][key],fixed[key])
+    return results
 
 def pivot_options(args,d,lock,protocol,seed,zh0,de0,pca,target):
     result={"base":{"maps":{"zh":zh0,"de":de0},"image_pairs":0,
@@ -120,7 +135,14 @@ def run(args):
     baseline,baseline_path=validate_base(args,d,de,fr_path)
     target,pivots,pcas=build_projected(d,de,args.dim)
     french_pca=PCA(args.dim,0).fit(np.vstack((fr["l_pair"],fr["l_pool"])))
-    fr_pair=french_pca.transform(fr["l_pair"])
+    if not (np.array_equal(fr["l_pair_ids"].astype(str),d["l_pair_ids"].astype(str))
+            and np.array_equal(fr["l_pool_ids"].astype(str),d["l_pool_ids"].astype(str))
+            and np.array_equal(de["l_pool_ids"].astype(str),d["l_pool_ids"].astype(str))):
+        raise ValueError("Source/French/German ID mismatch in extended train pool")
+    train_ids=np.r_[d["l_pair_ids"],d["l_pool_ids"]].astype(str)
+    if len(np.unique(train_ids)) != len(train_ids):
+        raise ValueError("Duplicate source training images across l_pair and l_pool")
+    fr_pair=french_pca.transform(np.vstack((fr["l_pair"],fr["l_pool"])))
     fr_test=french_pca.transform(fr["e_test"])
     test_ids=d["e_test_ids"].astype(str)
     if not np.array_equal(fr["e_test_ids"].astype(str),test_ids):
@@ -132,7 +154,9 @@ def run(args):
         raise AssertionError("Train/test image-ID overlap")
 
     record={
-        "protocol":"nested_FR_text_visual_pivot_budget_v1",
+        "protocol":"nested_FR_text_visual_pivot_budget_extended_v2",
+        "extended_source":"l_pair then l_pool",
+        "l_pool_shift_caveat":"Chinese l_pool is native rather than machine translated English; domain changes above 385 pairs",
         "original_checkpoint_protocol_sha256":digest(baseline_path),
         "French_features_sha256":digest(fr_path),
         "dim":args.dim,"seeds":args.seeds,
@@ -140,6 +164,8 @@ def run(args):
         "zh_anchor_pairs":args.zh_budget,
         "de_anchor_pairs":args.de_budget,
         "fr_pairs_per_path":args.fr_budgets,
+        "train_text_link_origin":"l_pair bilingual MT captions + l_pool (native ZH captions and MT FR/DE from English) linked by image ID; no image embeddings for FR",
+        "language_pair_budget_domain_transition":385,
         "fr_cal_pairs_per_path":args.cal_pairs,
         "image_pair_budgets":args.image_budgets,
         "pivot_prior":args.pivot_prior,
@@ -162,7 +188,7 @@ def run(args):
                                     args.zh_budget,args.de_budget,seed)
         forbidden=np.r_[zi,di]
         splits=nested_links(len(d["l_pair"]),forbidden,args.fr_budgets,
-                            args.cal_pairs,seed)
+                            args.cal_pairs,seed,n_pool=len(d["l_pool"]))
         z0,z_path=load_pivot_ckpt(args.base_out,"zh",args.pivot_method,
                                   args.zh_budget,seed,zi,args.dim)
         de0,de_path=load_pivot_ckpt(args.base_out,"de",args.pivot_method,
@@ -173,8 +199,8 @@ def run(args):
         for name,cfg in opts.items():
             z,g=cfg["maps"]["zh"],cfg["maps"]["de"]
             projected[name]={
-                "fit":{"zh":project(pivots["zh"]["pair"],z),
-                       "de":project(pivots["de"]["pair"],g)},
+                "fit":{"zh":project(np.vstack((pivots["zh"]["pair"],pivots["zh"]["pool"])),z),
+                       "de":project(np.vstack((pivots["de"]["pair"],pivots["de"]["pool"])),g)},
                 "test":{"image":eval_img,
                         "zh":project(pivots["zh"]["test"],z),
                         "de":project(pivots["de"]["test"],g),
@@ -232,7 +258,8 @@ def run(args):
                     })
         for budget,links in splits.items():
             used=np.r_[np.concatenate(list(links.values())),forbidden]
-            fr_train_ids=set(d["l_pair_ids"][
+            all_train_ids=np.r_[d["l_pair_ids"],d["l_pool_ids"]].astype(str)
+            fr_train_ids=set(all_train_ids[
                 np.r_[links["zh_fit"],links["de_fit"]]].astype(str))
             visual_ids=set(d["i_bank_ids"].astype(str))
             if fr_train_ids & visual_ids:
@@ -261,7 +288,7 @@ def main():
     p.add_argument("--dim",type=int,default=128)
     p.add_argument("--zh-budget",type=int,default=50)
     p.add_argument("--de-budget",type=int,default=100)
-    p.add_argument("--fr-budgets",nargs="+",type=int,default=[50,100,200,350])
+    p.add_argument("--fr-budgets",nargs="+",type=int,default=[50,100,200,350,500,700,850])
     p.add_argument("--cal-pairs",type=int,default=40)
     p.add_argument("--image-budgets",nargs="+",type=int,default=[200,400])
     p.add_argument("--seeds",nargs="+",type=int,default=[0])

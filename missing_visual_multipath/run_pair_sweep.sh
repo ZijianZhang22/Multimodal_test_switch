@@ -10,7 +10,7 @@ BASE_OUT="${BASE_OUT:-/workspace/flickr8k_mt_joint_d128}"
 DATA_DIR="${DATA_DIR:-$ROOT/flickr8k_mt_joint/data}"
 OUT="${OUT:-/workspace/fr_pair_budget_sweep_v1}"
 read -r -a SEEDS_A <<< "${SEEDS:-0}"
-read -r -a FR_BUDGETS_A <<< "${FR_BUDGETS:-50 100 200 350}"
+read -r -a FR_BUDGETS_A <<< "${FR_BUDGETS:-50 100 200 350 500 700 850}"
 read -r -a IMAGE_BUDGETS_A <<< "${IMAGE_BUDGETS:-200 400}"
 if [[ ! -x "$PY" ]]; then echo "Missing venv $PY" >&2; exit 2; fi
 for file in "$WORK/features.npz" "$LANG_WORK/de_features.npz" \

@@ -7,13 +7,23 @@ The experiment reuses identical CLIP/Flickr8K inputs and pretrained 128D
 ZH/DE Rosetta maps. It fixes a single `prior=0.02`, `cross_weight=0.1`,
 no FR OT/graph, equal path fusion 0.5/0.5.
 
-Text budgets per FR language path: **50, 100, 200, 350**.
-Since each path has disjoint pairs and calibration 40/path and ZH/DE
-original anchors exclude 150 IDs, the max possible with the frozen
-1,000-caption FR training pool is **385 per path**. The 50 pair split
-reproduces exactly the previous experiment's `seed=0` allocation;
-100/200/350 use strictly nested new pairs, preserving the 40 calibration
-examples per path and all original training IDs.
+Text budgets per FR language path: **50, 100, 200, 350, 500, 700, 850**.
+The first 350 pairs per path are **bit-for-bit identical to the previous sweep**.
+Within the original 1,000-caption `l_pair` training pool, the limit is
+**385 per path** (after reserving 150 ZH/DE original anchors and
+40 calibration captions per path). We now add a *separate, disjoint*
+1,000-caption `l_pool` training-text collection. This raises the
+maximum to **885 per path** under fixed calibration and split constraints.
+The existing l_pool French/German features are already cached.
+
+**Interpretation caveat:** after 385 links, extra text pairs come from
+`l_pool`: the Chinese text there is native-written, whereas French and
+German are NLLB translations of English captions. These texts are paired
+through a common underlying image ID, not necessarily literal translations.
+No French training image features or image loss are used, but construction
+of bilingual TEXT links uses image identity. The learning curve beyond 385
+therefore changes not only number of pairs but also training-caption domain.
+Do not claim pure label-efficiency or absence of all image-related signals.
 
 Pivot image-pair budgets: **200 and 400**. At every FR pair budget,
 the conditions are `base`, `matched_img200`, `matched_joint_img200`,
@@ -27,7 +37,7 @@ cd /workspace/Multimodal_test_switch
 git pull --ff-only origin experiment/vlm-unsupervised-a-b
 
 SEEDS=0 \
-FR_BUDGETS='50 100 200 350' \
+FR_BUDGETS='50 100 200 350 500 700 850' \
 IMAGE_BUDGETS='200 400' \
 OUT=/workspace/fr_pair_budget_sweep_v1 \
 bash missing_visual_multipath/run_pair_sweep.sh
