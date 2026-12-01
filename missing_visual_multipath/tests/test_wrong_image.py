@@ -45,6 +45,25 @@ class WrongImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"FR-I direction"):
             require_old_result(reference,0,350,"base",hits["FR-I"])
 
+    def test_pivot_to_image_directions(self):
+        from shuffle_image_ablation import retrieve
+        from run import pair_hits
+        rng=np.random.default_rng(789)
+        ids=np.arange(24).astype(str)
+        features={
+            "image":rng.normal(size=(24,9)),
+            "en":rng.normal(size=(24,9)),
+            "de":rng.normal(size=(24,9)),
+            "zh":rng.normal(size=(24,9)),
+        }
+        fr=rng.normal(size=(24,9))
+        result=retrieve(fr,features,ids)
+        for direction,lang in (("EN-I","en"),("DE-I","de"),("ZH-I","zh")):
+            self.assertIn(direction,result)
+            expected=pair_hits(features[lang],features["image"],ids,ids)
+            for metric in ("R@1","R@5","R@10"):
+                np.testing.assert_array_equal(result[direction][metric],expected[metric])
+
     def test_shuffled_comparisons_exist(self):
         pairs=comparisons([50,350,850],[200,400],5)
         self.assertIn(((850,"matched_joint_img400"),(850,"wrong_joint_img400_r4")),pairs)

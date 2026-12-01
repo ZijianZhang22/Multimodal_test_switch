@@ -161,6 +161,9 @@ def retrieve(fr,targets,ids):
         "FR-ZH":(fr,targets["zh"]),
         "FR-DE":(fr,targets["de"]),
         "FR-EN":(fr,targets["en"]),
+        "EN-I":(targets["en"],targets["image"]),
+        "DE-I":(targets["de"],targets["image"]),
+        "ZH-I":(targets["zh"],targets["image"]),
     }
     return {name:pair_hits(q,t,ids,ids) for name,(q,t) in pairs.items()}
 
@@ -282,7 +285,7 @@ def run(args):
     if out_protocol.exists() and json.loads(out_protocol.read_text())!=record:
         raise ValueError("Different existing OUT protocol; use new OUT")
     out_protocol.write_text(json.dumps(record,indent=2,ensure_ascii=False))
-    rows,ci,audit,summary=[],[],[],[]
+    rows,ci,audit,summary,pivot_summary=[],[],[],[],[]
 
     for seed in args.seeds:
         zi,di=split_anchor_indices(len(d["l_pair"]),
@@ -371,6 +374,53 @@ def run(args):
                         "correct_minus_wrong_mean_pp":100*float(good-bad.mean()),
                         "correct_minus_base_pp":100*float(good-base),
                     })
+            # Pivot->Image metrics are independent of the FR text budget:
+            # compute them once per seed from the first budget's projected maps.
+            if budget==args.fr_budgets[0]:
+                for image_budget in args.image_budgets:
+                    for direction in ("EN-I","DE-I","ZH-I"):
+                        for metric in METRICS:
+                            correct=float(by_condition[
+                                (budget,f"matched_joint_img{image_budget}")
+                            ][direction][metric].mean())
+                            base_hits=by_condition[(budget,"base")][direction][metric]
+                            baseline=float(base_hits.mean())
+                            shuffled=np.array([
+                                by_condition[
+                                    (budget,f"wrong_joint_img{image_budget}_r{j}")
+                                ][direction][metric].mean()
+                                for j in range(args.shuffles)
+                            ],dtype=float)
+                            pivot_summary.append({
+                                "seed":seed,"image_pairs":image_budget,
+                                "direction":direction,"metric":metric,
+                                "base_pct":100*baseline,
+                                "correct_joint_pct":100*correct,
+                                "wrong_joint_mean_pct":100*float(shuffled.mean()),
+                                "wrong_joint_std_pct":100*float(shuffled.std(ddof=1)) if args.shuffles>1 else 0.,
+                                "correct_minus_wrong_mean_pp":100*float(correct-shuffled.mean()),
+                            })
+                        if direction=="EN-I":
+                            # All conditions must share the same EN+image
+                            # representations: the visual update changes W
+                            # but never the English/image features or means.
+                            for name in opts:
+                                for m in METRICS:
+                                    if not np.array_equal(
+                                        by_condition[(budget,name)]["EN-I"][m],
+                                        by_condition[(budget,"base")]["EN-I"][m]
+                                    ):
+                                        raise AssertionError("EN-I changed with image-pair permutation")
+                write_csv(args.out/"pivot_image_summary.csv",pivot_summary)
+                for row in pivot_summary:
+                    if row["metric"]=="R@1" and row["image_pairs"]==max(args.image_budgets):
+                        print(
+                            f"{row['direction']} images={row['image_pairs']} R@1"
+                            f" Base={row['base_pct']:.2f}%"
+                            f" Correct={row['correct_joint_pct']:.2f}%"
+                            f" Wrong={row['wrong_joint_mean_pct']:.2f}%",
+                            flush=True
+                        )
             write_csv(args.out/"retrieval.csv",rows)
             write_csv(args.out/"shuffle_summary.csv",summary)
 
