@@ -32,14 +32,18 @@ class WrongImageTests(unittest.TestCase):
     def test_previous_positive_control_required(self):
         reference={(0,350,"base"):{metric:.1 for metric in ("R@1","R@5","R@10")},
                    (0,350,"matched_joint_img400"):{metric:.1 for metric in ("R@1","R@5","R@10")}}
-        hits={metric:np.full(10,.1) for metric in ("R@1","R@5","R@10")}
+        # Reproduce production retrieve() return contract: direction -> metrics.
+        hits={"FR-I":{metric:np.full(10,.1) for metric in ("R@1","R@5","R@10")}}
         require_old_result(reference,0,350,"base",hits)
         require_old_result(reference,0,350,"matched_joint_img400",hits)
+        bad={"FR-I":{metric:np.full(10,.2) for metric in hits["FR-I"]}}
         with self.assertRaises(AssertionError):
-            require_old_result(reference,0,350,"matched_joint_img400",
-                               {metric:np.full(10,.2) for metric in hits})
+            require_old_result(reference,0,350,"matched_joint_img400",bad)
         with self.assertRaises(ValueError):
             require_old_result({},0,350,"base",hits)
+        # Prior test passed an incorrectly flat metrics dict; do not accept it.
+        with self.assertRaisesRegex(ValueError,"FR-I direction"):
+            require_old_result(reference,0,350,"base",hits["FR-I"])
 
     def test_shuffled_comparisons_exist(self):
         pairs=comparisons([50,350,850],[200,400],5)

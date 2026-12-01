@@ -200,18 +200,28 @@ def load_reference(path):
     return rows
 
 
-def require_old_result(reference,seed,budget,condition,hits):
-    """FAIL if corrected conditions differ from the previous budget sweep."""
+def require_old_result(reference,seed,budget,condition,results_by_direction):
+    """Verify prior-sweep positive control using the full retrieval result.
+
+    retrieve() returns {direction: {metric: per_query_hits}}. Keep the
+    extraction here so the production call and regression test have the
+    same contract, rather than accidentally passing nested hits as flat.
+    """
     if condition=="base" or condition.startswith("matched_"):
         key=(seed,budget,condition)
         if key not in reference:
             raise ValueError("Missing reference row: "+str(key))
+        if "FR-I" not in results_by_direction:
+            raise ValueError("Expected full retrieval results with FR-I direction")
+        hits=results_by_direction["FR-I"]
         for metric in METRICS:
-            if not np.isclose(float(hits[metric].mean()),
-                              reference[key][metric],rtol=0,atol=1e-8):
+            if metric not in hits:
+                raise ValueError("Missing FR-I metric: "+metric)
+            observed=float(np.asarray(hits[metric]).mean())
+            if not np.isclose(observed,reference[key][metric],rtol=0,atol=1e-8):
                 raise AssertionError(
                     f"Correct positive control does not reproduce original "
-                    f"{key} {metric}: {hits[metric].mean()} vs {reference[key][metric]}")
+                    f"{key} {metric}: {observed} vs {reference[key][metric]}")
 
 
 def run(args):
