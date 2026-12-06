@@ -9,9 +9,12 @@ import argparse,json,math,re
 from pathlib import Path
 import numpy as np
 from modal_validation import ROOT,unit,polar,cov,fitpca,apply_pca,save_csv,save_npz,freeze_config,signature,digest,revision_lock
-from geometry_correction import load_flickr_cache
-from audio_target_retrieval import read_npz,read_json
-from audio_stronger import ridge
+from reverse_visual_extended import load_flickr,audit,ridge,derange
+
+def read_npz(p):
+    with np.load(p,allow_pickle=False) as f: return {k:f[k].copy() for k in f.files}
+
+def read_json(p): return json.loads(p.read_text())
 import torch
 
 def mapper(x,y,method):
@@ -20,7 +23,10 @@ def mapper(x,y,method):
     raise ValueError(method)
 
 def data(a):
-    raw,im,ids,ifit,it,prov=load_flickr_cache(a)
+    a.cache=a.flickr_cache
+    a.cache.mkdir(parents=True,exist_ok=True)
+    raw,im,ids,prov,_,ifit=load_flickr(a)
+    audit(raw,im,ids)
     d=read_npz(a.work/"features.npz")
     e=np.vstack([d["e_bank"],d["e_bridge"]])
     eid=np.r_[d["e_bank_ids"],d["e_bridge_ids"]].astype(str)
@@ -245,7 +251,7 @@ def classification(a,bundle):
                 B=mapper(v[k[:n]],z[pivot]["bank"][k[:n]],method)
                 ev(lang,method,"missing_image",pivot,class_scores(xt@B,p[lang]@A),2*n)
                 # Permute target-side pairs but keep marginal features identical.
-                perm=np.random.default_rng(a.seed+911).permutation(n)
+                perm=derange(n,a.seed+911)
                 wrong=mapper(z[lang]["pair"][t],z[pivot]["pair"][t[perm]],method)
                 ev(lang,method,"wrong_anchor",pivot,class_scores(xt@B,p[lang]@wrong),2*n)
         save_csv(a.out/"classification_metrics.csv",rows);save_csv(a.out/"classification_predictions.csv",predrows)
@@ -262,7 +268,6 @@ def self_test():
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--source",type=Path,default=Path("/workspace/rosetta_modal_validation_d256"))
     p.add_argument("--work",type=Path,default=ROOT/"visual_anchor/real_work_clip_native")
     p.add_argument("--language-work",type=Path,default=ROOT/"multilingual_rosetta/work")
     p.add_argument("--flickr-cache",type=Path,default=Path("/workspace/reverse_visual_cache"))
