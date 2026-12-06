@@ -171,7 +171,8 @@ def run(args):
                         ci.append({"dim":dim,"seed":seed,"direction":direction,"metric":m,
                            "condition":a[0],"image_pairs":a[1],"text_pairs":a[2],
                            "shuffle":a[3],"baseline":b[0],"baseline_image_pairs":b[1],
-                           "baseline_text_pairs":b[2],"baseline_shuffle":b[3] if b[0]!="same_id_text_only" else -1,\n                           "baseline_same_id_text_proxy_pairs":b[3] if b[0]=="same_id_text_only" else 0,
+                           "baseline_text_pairs":b[2],"baseline_shuffle":b[3] if b[0]!="same_id_text_only" else -1,
+                           "baseline_same_id_text_proxy_pairs":b[3] if b[0]=="same_id_text_only" else 0,
                            **stats})
             w,mx,my=unpaired(zu,du,seed,args)
             base=record("unpaired_rosetta",unit(zt-mx)@w,unit(dt-my),
