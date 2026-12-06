@@ -105,8 +105,14 @@ def load_flickr_cache(a):
         if not f.is_file():raise FileNotFoundError("Missing existing cache "+str(f))
     raw,ib,ids,prov,_,ifit=load_flickr(SimpleNamespace(work=a.work,language_work=a.language_work,dims=a.dims,cache=a.flickr_cache,device="cpu",batch=24))
     audit(raw,ib,ids)
-    src=a.source/"audio"; cfg=read_json(src/"protocol.json")
-    if cfg["provenance"]!=prov:raise ValueError("Flickr provenance changed")
+    src=a.source/"audio"/"protocol.json"
+    if src.is_file():
+        cfg=read_json(src)
+        if cfg["provenance"]!=prov:raise ValueError("Flickr provenance changed")
+    elif getattr(a,"allow_missing_audio_protocol",False):
+        print("NOTICE: historical audio protocol absent; using validated Flickr caches, ID audit and current source digests",flush=True)
+    else:
+        raise FileNotFoundError(src)
     d=read_npz(a.work/"features.npz")
     if not np.array_equal(d["i_test_ids"].astype(str),ids["test"]):raise ValueError("Image test ID mismatch")
     return raw,ib,ids,ifit,d["i_test"],prov
