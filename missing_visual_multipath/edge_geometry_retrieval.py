@@ -38,10 +38,12 @@ def main():
         assert evaluate(x[80:],x[80:],m).shape==(2,20),key
     if a.self_test:print("synthetic smoke passed");return
     assert min(a.budgets)>1 and a.heldout>1
+    a.allow_missing_audio_protocol=True
+    audio_protocol_present=(a.source/'audio'/'protocol.json').is_file()
     fr,fi,fid,ffit,fitest,fp=load_flickr_cache(a)
     xm,xi,xid,fl,xc=load_xm(a)
     freeze_config(a.out,dict(dims=a.dims,seeds=a.seeds,budgets=a.budgets,heldout=a.heldout,reg=1.,
-        flickr=fp,xm_protocol_sha=digest(a.source/"xm3600/protocol.json"),
+        flickr=fp,historical_audio_protocol_checked=audio_protocol_present,xm_protocol_sha=digest(a.source/"xm3600/protocol.json"),
         flores_protocol_sha=digest(a.source/"flores/protocol.json"),script_sha=digest(Path(__file__)),
         note="Same geometry_correction preprocessing and CSLS. Additional disjoint observed-edge validation pairs used for diagnostics only. No target-pair tuning. Evaluation reports both directions; correlation descriptive, dependent routes/seeds."))
     results=[];diagnostics=[];effects=[];skipped=[]
