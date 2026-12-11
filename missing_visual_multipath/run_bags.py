@@ -40,6 +40,10 @@ def edge(x,y,seed,kind):
              "constant":choose(q,g,base),"uniform":choose(q,g,.5*factor)}
     return maps,choices,q,g,beta,ratio
 
+def selection_flags(candidate,choices):
+    # Prefix flags so the policy named budget cannot collide with pair budget.
+    return {"selected_"+policy:int(candidate==chosen) for policy,chosen in choices.items()}
+
 def self_test():
     rng=np.random.default_rng(8)
     x=rng.normal(size=(100,8))
@@ -50,6 +54,9 @@ def self_test():
     assert set(maps)==set(METHODS) and all(v in METHODS for v in c.values())
     assert 0<beta<.5 and ratio==10
     assert g["orth"]<1e-10 and c["budget"]=="orth"
+    row=dict(budget=100,**selection_flags("orth",c))
+    assert row["budget"]==100 and row["selected_budget"]==1
+    assert set(selection_flags("orth",c))=={"selected_local","selected_budget","selected_constant","selected_uniform"}
     assert choose(dict.fromkeys(METHODS,1.),dict.fromkeys(METHODS,0.),1.)=="orth"
     print("BAGS synthetic checks passed",flush=True)
 
@@ -302,7 +309,7 @@ def main():
                     for m in METHODS:
                         selection.append(dict(dim=d,seed=seed,budget=n,edge=kind,language=l,pivot=p,
                             candidate=m,quality=q[m],distortion=g[m],beta=beta,fit_n_over_d=ratio,
-                            score=q[m]-beta*g[m],**{s:int(m==k) for s,k in c.items()}))
+                            score=q[m]-beta*g[m],**selection_flags(m,c)))
                 for p,e in V.items():record("visual","image",p,e)
                 for (l,p),e in T.items():record("text",l,p,e)
                 for ds,(x,pr,y,c) in evals.items():
