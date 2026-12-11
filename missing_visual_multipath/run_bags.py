@@ -157,7 +157,8 @@ worm|蠕虫|Wurm|ver"""
 
 def c100_features(a,work):
     import torch
-    from torchvision.datasets import CIFAR100
+    from datasets import load_dataset
+    from huggingface_hub import hf_hub_download
     from bridge_downstream import TEMPLATES,read_npz,read_json
     from modal_validation import text_encode,save_npz,signature
     from prepare_languages import encode
@@ -165,23 +166,38 @@ def c100_features(a,work):
     lock=read_json(work/"model_revisions.json")
     dictionary={r[0]:r[1:] for r in (l.split("|") for l in C100.splitlines())}
     assert len(dictionary)==100
+    dataset_id="uoft-cs/cifar100"
+    revision="aadb3af77e9048adbea6b47c21a81e47dd092ae5"
+    filename="cifar100/test-00000-of-00001.parquet"
     sig=signature(dict(lock=lock,dictionary=dictionary,templates=TEMPLATES,
-                       dataset="torchvision CIFAR100 test",encoder="original bridge encoders"))
+                       dataset=dataset_id,revision=revision,file=filename,split="test",
+                       encoder="original bridge encoders"))
     path=a.out/"cifar100_features.npz"
     if path.exists():
         q=read_npz(path)
         if str(q["signature"])!=sig:raise ValueError("CIFAR100 feature cache mismatch")
         return q
-    ds=CIFAR100(root=str(a.dataset_cache),train=False,download=True)
-    names=[s.replace(" ","_") for s in ds.classes]
-    assert set(names)==set(dictionary) and len(ds)==10000
+    # Download exactly one test parquet, never the train split.
+    print("Downloading CIFAR100 test parquet from Hugging Face (23.8 MB)",flush=True)
+    local=hf_hub_download(repo_id=dataset_id,repo_type="dataset",revision=revision,
+                          filename=filename,cache_dir=str(a.dataset_cache/"hub"))
+    ds=load_dataset("parquet",data_files={"test":local},split="test",
+                    cache_dir=str(a.dataset_cache/"arrow"))
+    # Upstream HF metadata misspells class 26 as cra; original CIFAR100 is crab.
+    names=[s.replace(" ","_") for s in ds.features["fine_label"].names]
+    if len(names)==100 and names[26]=="cra":names[26]="crab"
+    if names!=list(dictionary) or len(ds)!=10000:raise ValueError("Unexpected CIFAR100 class order or test size")
+    labels=np.asarray(ds["fine_label"],dtype=np.int64)
+    if labels.shape!=(10000,) or not np.array_equal(np.bincount(labels,minlength=100),np.full(100,100)):
+        raise ValueError("Unexpected CIFAR100 test label distribution")
+    print("CIFAR100 test ready:",len(ds),"images",flush=True)
     classes={l:[dictionary[name][i] for name in names] for i,l in enumerate(("zh","de","fr"))}
     texts={l:[t.format(c) for c in classes[l] for t in TEMPLATES[l]] for l in classes}
     (a.out/"cifar100_prompts.json").write_text(json.dumps(dict(classes=classes,english=names,prompts=texts),ensure_ascii=False,indent=2))
     clip,tok,proc=clip_encoders.load_clip(lock["models"]["i"],lock["revisions"]["i"],a.device)
     chunks=[]
     for start in range(0,len(ds),a.batch):
-        pics=[ds[i][0].convert("RGB") for i in range(start,min(start+a.batch,len(ds)))]
+        pics=[ds[i]["img"].convert("RGB") for i in range(start,min(start+a.batch,len(ds)))]
         chunks.append(clip_encoders.encode_images(clip,proc,pics,a.device))
         if start%(a.batch*50)==0:print("CIFAR100 images",start,flush=True)
     images=np.concatenate(chunks)
@@ -190,7 +206,7 @@ def c100_features(a,work):
     prompts={"zh":text_encode("zh",texts["zh"],{"models":{"zh":lock["models"]["l"]},"revisions":{"zh":lock["revisions"]["l"]}},a)}
     for l in ("de","fr"):
         prompts[l]=encode({"prompts":texts[l]},l,a.device,a.batch)["prompts"]
-    save_npz(path,signature=np.asarray(sig),image=images,labels=np.asarray(ds.targets),indices=np.arange(len(ds)),**prompts)
+    save_npz(path,signature=np.asarray(sig),image=images,labels=labels,indices=np.arange(len(ds)),**prompts)
     return read_npz(path)
 
 def atomic_csv(path,df):
